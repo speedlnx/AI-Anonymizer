@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import { DeanonymizationResult } from '@/lib/anonymizer/types';
 import { renderMarkdownToHtml } from '@/lib/markdown';
+import { copyToClipboard } from '@/lib/clipboard';
 
 interface AiResponseViewerProps {
   rawResponse: string;
@@ -65,10 +66,12 @@ export function AiResponseViewer({
     }
   }, [currentTextToDisplay]);
 
-  const handleCopy = () => {
-    navigator.clipboard.writeText(currentTextToDisplay);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
+  const handleCopy = async () => {
+    const ok = await copyToClipboard(currentTextToDisplay);
+    if (ok) {
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    }
   };
 
   const contentComponent = (

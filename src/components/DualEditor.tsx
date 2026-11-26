@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import { EntityMapping } from '@/lib/anonymizer/types';
 import { estimateTokenCount } from '@/lib/ai/providers';
+import { copyToClipboard } from '@/lib/clipboard';
 
 interface DualEditorProps {
   originalText: string;
@@ -45,18 +46,22 @@ export function DualEditor({
   const [copiedAnonymized, setCopiedAnonymized] = useState(false);
   const [showOriginalSecretValues, setShowOriginalSecretValues] = useState(true);
 
-  const handleCopyOriginal = () => {
+  const handleCopyOriginal = async () => {
     if (!originalText) return;
-    navigator.clipboard.writeText(originalText);
-    setCopiedOriginal(true);
-    setTimeout(() => setCopiedOriginal(false), 2000);
+    const ok = await copyToClipboard(originalText);
+    if (ok) {
+      setCopiedOriginal(true);
+      setTimeout(() => setCopiedOriginal(false), 2000);
+    }
   };
 
-  const handleCopyAnonymized = () => {
+  const handleCopyAnonymized = async () => {
     if (!anonymizedText) return;
-    navigator.clipboard.writeText(anonymizedText);
-    setCopiedAnonymized(true);
-    setTimeout(() => setCopiedAnonymized(false), 2000);
+    const ok = await copyToClipboard(anonymizedText);
+    if (ok) {
+      setCopiedAnonymized(true);
+      setTimeout(() => setCopiedAnonymized(false), 2000);
+    }
   };
 
   const originalTokens = estimateTokenCount(originalText);
@@ -123,6 +128,7 @@ export function DualEditor({
             </div>
             <div className="flex items-center gap-1.5">
               <button
+                type="button"
                 onClick={handleCopyOriginal}
                 disabled={!originalText}
                 className="p-1.5 text-slate-500 hover:text-slate-700 dark:text-slate-400 dark:hover:text-slate-200 rounded-lg hover:bg-slate-200/60 dark:hover:bg-slate-700 disabled:opacity-40 transition-colors"
@@ -182,6 +188,7 @@ export function DualEditor({
             </div>
             <div className="flex items-center gap-1.5">
               <button
+                type="button"
                 onClick={handleCopyAnonymized}
                 disabled={!anonymizedText}
                 className="flex items-center gap-1 px-2.5 py-1 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-700 disabled:opacity-40 transition-colors text-xs font-medium border border-slate-200 dark:border-slate-700 shadow-xs"

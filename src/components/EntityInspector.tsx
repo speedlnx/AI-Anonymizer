@@ -14,6 +14,7 @@ import {
   Info,
 } from 'lucide-react';
 import { EntityMapping, EntityType } from '@/lib/anonymizer/types';
+import { copyToClipboard } from '@/lib/clipboard';
 
 interface EntityInspectorProps {
   mappings: EntityMapping[];
@@ -50,10 +51,12 @@ export function EntityInspector({
     setRevealedIds((prev) => ({ ...prev, [id]: !prev[id] }));
   };
 
-  const copyToClipboard = (text: string, id: string) => {
-    navigator.clipboard.writeText(text);
-    setCopiedId(id);
-    setTimeout(() => setCopiedId(null), 2000);
+  const handleCopy = async (text: string, id: string) => {
+    const ok = await copyToClipboard(text);
+    if (ok) {
+      setCopiedId(id);
+      setTimeout(() => setCopiedId(null), 2000);
+    }
   };
 
   const exportMappingJson = () => {
@@ -150,7 +153,7 @@ export function EntityInspector({
                   {/* Placeholder */}
                   <td className="py-2.5 font-mono font-bold text-indigo-600 dark:text-indigo-400">
                     <button
-                      onClick={() => copyToClipboard(m.placeholder, `ph_${m.id}`)}
+                      onClick={() => handleCopy(m.placeholder, `ph_${m.id}`)}
                       className="inline-flex items-center gap-1 hover:underline cursor-pointer"
                       title="Clicca per copiare il tag"
                     >
@@ -196,7 +199,7 @@ export function EntityInspector({
                   {/* Actions */}
                   <td className="py-2.5 pr-2 text-right">
                     <button
-                      onClick={() => copyToClipboard(m.originalValue, `val_${m.id}`)}
+                      onClick={() => handleCopy(m.originalValue, `val_${m.id}`)}
                       className="p-1 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 rounded hover:bg-slate-100 dark:hover:bg-slate-700"
                       title="Copia valore originale"
                     >

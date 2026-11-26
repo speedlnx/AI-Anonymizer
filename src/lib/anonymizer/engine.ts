@@ -190,6 +190,11 @@ export class AnonymizerEngine {
 
     for (const item of sortedReplacements) {
       const mapping = getMappingForValue(item.type, item.value, item.categoryLabel);
+      // Skip replacement if mapping is disabled by user in the registry
+      if (!mapping.enabled) {
+        continue;
+      }
+
       statsByType[item.type] = (statsByType[item.type] || 0) + 1;
 
       anonymizedText =
@@ -199,7 +204,7 @@ export class AnonymizerEngine {
     }
 
     const durationMs = Math.round((performance.now() - startTime) * 100) / 100;
-    const finalMappings = Array.from(mappingMap.values());
+    const finalMappings = Array.from(mappingMap.values()).filter((m) => m.count > 0);
 
     return {
       originalText: text,
@@ -207,7 +212,7 @@ export class AnonymizerEngine {
       mappings: finalMappings,
       stats: {
         totalEntitiesFound: nonOverlapping.length,
-        entitiesAnonymized: nonOverlapping.length,
+        entitiesAnonymized: Object.values(statsByType).reduce((a, b) => a + b, 0),
         byType: statsByType,
         durationMs,
       },

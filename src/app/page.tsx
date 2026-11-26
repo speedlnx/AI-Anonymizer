@@ -13,6 +13,7 @@ import { AnonymizerEngine } from '@/lib/anonymizer/engine';
 import { EntityMapping, CustomRule, TokenUsageStats, DeanonymizationResult } from '@/lib/anonymizer/types';
 import { SamplePrompt, SAMPLE_PROMPTS } from '@/lib/anonymizer/samples';
 import { getModelMeta, estimateTokenCount, SUPPORTED_MODELS } from '@/lib/ai/providers';
+import { copyToClipboard } from '@/lib/clipboard';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -191,11 +192,15 @@ export default function Home() {
   // Toggle individual mapping
   const handleToggleMapping = (id: string) => {
     const updated = mappings.map((m) => (m.id === id ? { ...m, enabled: !m.enabled } : m));
-    setMappings(updated);
 
     // Recompute anonymized text with updated enabled mappings
     const result = AnonymizerEngine.anonymize(originalText, customRules, updated);
+    isInternalUpdate.current = true;
+    setMappings(result.mappings);
     setAnonymizedText(result.anonymizedText);
+    setTimeout(() => {
+      isInternalUpdate.current = false;
+    }, 50);
   };
 
   // Add custom rule (with duplicate protection)
@@ -457,10 +462,13 @@ export default function Home() {
                   </span>
                   <button
                     type="button"
-                    onClick={() => {
-                      navigator.clipboard.writeText(JSON.stringify(debugInfo, null, 2));
-                      setCopiedDebug(true);
-                      setTimeout(() => setCopiedDebug(false), 2000);
+                    onClick={async () => {
+                      if (!debugInfo) return;
+                      const ok = await copyToClipboard(JSON.stringify(debugInfo, null, 2));
+                      if (ok) {
+                        setCopiedDebug(true);
+                        setTimeout(() => setCopiedDebug(false), 2000);
+                      }
                     }}
                     className="flex items-center gap-1 text-[11px] font-medium text-red-700 dark:text-red-300 hover:underline"
                   >

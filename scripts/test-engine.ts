@@ -103,4 +103,29 @@ assert(deanonymized.restoredText.includes('IT60X0542811101000000123456'), 'Resto
 assert(deanonymized.restoredText.includes('mario.rossi@test.it'), 'Restored Email');
 assert(!deanonymized.restoredText.includes('[CODICE_FISCALE_1]'), 'No lingering placeholder tags in restored text');
 
+console.log('\n--- TEST 5: TOGGLE STATUS (ENABLED / DISABLED ENTITIES) ---');
+const testText = 'Contatta Mario Rossi al numero 3471234567 con email mario.rossi@test.it e CF RSSMRA85M01H501Z';
+const initialResult = AnonymizerEngine.anonymize(testText);
+
+// Disable the Codice Fiscale mapping
+const cfMapping = initialResult.mappings.find((m) => m.type === 'CODICE_FISCALE');
+assert(!!cfMapping, 'Found Codice Fiscale mapping');
+const updatedMappings = initialResult.mappings.map((m) =>
+  m.id === cfMapping!.id ? { ...m, enabled: false } : m
+);
+
+const disabledResult = AnonymizerEngine.anonymize(testText, [], updatedMappings);
+assert(!disabledResult.anonymizedText.includes('[CODICE_FISCALE_1]'), 'Disabled entity placeholder NOT in anonymized text');
+assert(disabledResult.anonymizedText.includes('RSSMRA85M01H501Z'), 'Original value preserved in place of disabled entity');
+assert(disabledResult.anonymizedText.includes('[EMAIL_1]'), 'Enabled email still anonymized');
+assert(disabledResult.anonymizedText.includes('[PHONE_1]'), 'Enabled phone still anonymized');
+
+// Re-enable the Codice Fiscale mapping
+const reEnabledMappings = disabledResult.mappings.map((m) =>
+  m.id === cfMapping!.id ? { ...m, enabled: true } : m
+);
+const reEnabledResult = AnonymizerEngine.anonymize(testText, [], reEnabledMappings);
+assert(reEnabledResult.anonymizedText.includes('[CODICE_FISCALE_1]'), 'Re-enabled entity placeholder is back in anonymized text');
+assert(!reEnabledResult.anonymizedText.includes('RSSMRA85M01H501Z'), 'Original value is anonymized again');
+
 console.log('\nALL ENGINE & SPEC TESTS PASSED PERFECTLY!');
