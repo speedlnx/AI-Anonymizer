@@ -128,4 +128,30 @@ const reEnabledResult = AnonymizerEngine.anonymize(testText, [], reEnabledMappin
 assert(reEnabledResult.anonymizedText.includes('[CODICE_FISCALE_1]'), 'Re-enabled entity placeholder is back in anonymized text');
 assert(!reEnabledResult.anonymizedText.includes('RSSMRA85M01H501Z'), 'Original value is anonymized again');
 
+console.log('\n--- TEST 6: GLOBAL CATEGORY EXCLUSIONS ---');
+const categoryText =
+  'Chiama +39 347 1234567 per carta 4532 0151 1283 0366, CF RSSMRA85M01H501Z, email test@azienda.it';
+const excludedRes = AnonymizerEngine.anonymize(categoryText, [], [], ['PHONE', 'CREDIT_CARD']);
+assert(
+  excludedRes.anonymizedText.includes('+39 347 1234567'),
+  'Excluded category PHONE stays in clear text'
+);
+assert(
+  excludedRes.anonymizedText.includes('4532 0151 1283 0366'),
+  'Excluded category CREDIT_CARD stays in clear text'
+);
+assert(!excludedRes.anonymizedText.includes('[PHONE_1]'), 'No PHONE placeholder generated');
+assert(
+  !excludedRes.anonymizedText.includes('[CREDIT_CARD_1]'),
+  'No CREDIT_CARD placeholder generated'
+);
+assert(
+  excludedRes.anonymizedText.includes('[CODICE_FISCALE_1]'),
+  'Non-excluded CODICE_FISCALE still anonymized'
+);
+assert(
+  excludedRes.anonymizedText.includes('[EMAIL_1]'),
+  'Non-excluded EMAIL still anonymized'
+);
+
 console.log('\nALL ENGINE & SPEC TESTS PASSED PERFECTLY!');

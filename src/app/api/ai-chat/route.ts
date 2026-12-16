@@ -1,5 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { estimateTokenCount, getModelMeta } from '@/lib/ai/providers';
+import { requireAuth } from '@/lib/server/auth';
+import { ApiKeySourcePref, resolveEffectiveApiKey } from '@/lib/server/store';
 
 interface RequestBody {
   prompt: string;
@@ -8,11 +10,15 @@ interface RequestBody {
   model: string;
   customApiModel?: string;
   apiKey?: string;
+  apiKeySource?: ApiKeySourcePref;
   temperature?: number;
   forbiddenSecrets?: string[];
 }
 
 export async function POST(req: NextRequest) {
+  const auth = requireAuth(req);
+  if (auth.error) return auth.error;
+
   try {
     const body: RequestBody = await req.json();
     const {
@@ -22,6 +28,7 @@ export async function POST(req: NextRequest) {
       model,
       customApiModel,
       apiKey,
+      apiKeySource = 'auto',
       temperature = 0.7,
       forbiddenSecrets = [],
     } = body;
@@ -78,16 +85,20 @@ export async function POST(req: NextRequest) {
           totalTokens: promptTokens + completionTokens,
         },
         model: 'mock-ai-assistant',
+        keySourceUsed: 'mock',
       });
     }
 
     // --- OPENAI INTEGRATION ---
     if (provider === 'openai') {
-      if (!apiKey || apiKey.trim() === '') {
+      const resolvedKey = resolveEffectiveApiKey(auth.user, 'openai', apiKeySource, apiKey);
+      const effectiveApiKey = resolvedKey.apiKey;
+
+      if (!effectiveApiKey || effectiveApiKey.trim() === '') {
         return NextResponse.json(
           {
-            error: 'Chiave API OpenAI non fornita.',
-            debug: { provider: 'openai', reason: 'MISSING_API_KEY' },
+            error: 'Chiave API OpenAI non configurata (né sul profilo, né globalmente, né manualmente).',
+            debug: { provider: 'openai', reason: 'MISSING_API_KEY', apiKeySource },
           },
           { status: 400 }
         );
@@ -107,7 +118,7 @@ export async function POST(req: NextRequest) {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
-            Authorization: `Bearer ${apiKey.trim()}`,
+            Authorization: `Bearer ${effectiveApiKey.trim()}`,
           },
           body: JSON.stringify({
             model: modelName,
@@ -182,16 +193,20 @@ export async function POST(req: NextRequest) {
           cachedTokens,
         },
         model: data.model || meta.name || model,
+        keySourceUsed: resolvedKey.sourceUsed,
       });
     }
 
     // --- ANTHROPIC CLAUDE INTEGRATION ---
     if (provider === 'anthropic') {
-      if (!apiKey || apiKey.trim() === '') {
+      const resolvedKey = resolveEffectiveApiKey(auth.user, 'anthropic', apiKeySource, apiKey);
+      const effectiveApiKey = resolvedKey.apiKey;
+
+      if (!effectiveApiKey || effectiveApiKey.trim() === '') {
         return NextResponse.json(
           {
-            error: 'Chiave API Anthropic Claude non fornita.',
-            debug: { provider: 'anthropic', reason: 'MISSING_API_KEY' },
+            error: 'Chiave API Anthropic Claude non configurata (né sul profilo, né globalmente, né manualmente).',
+            debug: { provider: 'anthropic', reason: 'MISSING_API_KEY', apiKeySource },
           },
           { status: 400 }
         );
@@ -261,7 +276,7 @@ export async function POST(req: NextRequest) {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
-            'x-api-key': apiKey.trim(),
+            'x-api-key': effectiveApiKey.trim(),
             'anthropic-version': '2023-06-01',
           },
           body: JSON.stringify(bodyPayload),
@@ -368,19 +383,7 @@ export async function POST(req: NextRequest) {
           cachedTokens: cacheReadTokens,
         },
         model: data.model || meta.name || model,
-      });
-
-      const promptTokens = data.usage?.input_tokens || estimateTokenCount(prompt);
-      const completionTokens = data.usage?.output_tokens || estimateTokenCount(content);
-
-      return NextResponse.json({
-        content,
-        usage: {
-          promptTokens,
-          completionTokens,
-          totalTokens: promptTokens + completionTokens,
-        },
-        model: data.model || meta.name || model,
+        keySourceUsed: resolvedKey.sourceUsed,
       });
     }
 

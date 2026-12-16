@@ -148,7 +148,34 @@ pm2 status
 
 - **Elaborazione Locale**: Il motore di rilevamento Regex e i validatori di checksum girano direttamente all'interno del browser.
 - **Pre-flight Audit**: Prima che qualunque richiesta HTTP verso le API esterne venga instradata, il motore `AnonymizerEngine.auditForDataLeak` verifica l'assenza totale di stringhe sensibili memorizzate. Se viene rilevata anche una sola corrispondenza non anonimizzata, l'invio viene abortito con allarme rosso di sicurezza.
-- **API Keys Protette**: Le chiavi API dell'utente risiedono unicamente nel `localStorage` del browser e non vengono salvate su database esterni.
+- **Gestione Utenti, Chiavi Cifrate & Active Directory (LDAP)**:
+  - Autenticazione locale con hashing `scrypt` e sessioni firmate `HMAC-SHA256`, oppure integrazione diretta con **Microsoft Windows Active Directory / LDAP** (`ldap://` / `ldaps://`).
+  - **Chiavi API Globali vs Personali**: le chiavi OpenAI e Anthropic vengono cifrate lato server con **AES-256-GCM** (mai esposte in chiaro nel browser) e memorizzate in `data/db.json`.
+  - **Esclusione Globale di Categorie**: possibilità di disattivare globalmente intere categorie di etichette (es. `Numero Telefonico`, `Carta di Credito`).
+  - **Cronologia Conversazioni Opzionale**: attivabile dall'utente dal Backend (`/admin?tab=history`) con salvataggio cifrato e isolato per singolo account.
+  - **Manuale Utente Online**: integrato direttamente nell'app all'indirizzo `/manuale`.
+
+---
+
+## 🔄 Aggiornamento sul Server (PM2) & Primo Login
+
+### Aggiornamento Server
+```bash
+cd /percorso/di/AI-Anonymizer
+git pull origin main
+npm install
+npm run build
+pm2 restart ai-anonymizer
+```
+*(Opzionale ma consigliato in produzione: esportare una chiave `APP_SECRET` persistente nell'ambiente o in `ecosystem.config.cjs`, e includere la cartella `data/` nei backup del server.)*
+
+### Primo Login
+1. Apri l'app nel browser (`http://indirizzo-server:3000`). Verrai reindirizzato a `/login`.
+2. Al primo avvio viene creato automaticamente l'account amministratore iniziale:
+   - **Username**: `admin` (oppure `INITIAL_ADMIN_USERNAME`)
+   - **Password**: `Admin123!` (oppure `INITIAL_ADMIN_PASSWORD`)
+3. Dopo l'accesso, apri **Backend Admin → Il mio Account** e cambia subito la password predefinita.
+4. Da **Backend Admin** puoi quindi configurare le chiavi AI globali, le esclusioni globali di categoria, gli utenti e l'eventuale collegamento a **Windows Active Directory / LDAP**.
 
 ---
 

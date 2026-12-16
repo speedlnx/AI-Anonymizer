@@ -23,7 +23,8 @@ export class AnonymizerEngine {
   public static anonymize(
     text: string,
     customRules: CustomRule[] = [],
-    existingMappings: EntityMapping[] = []
+    existingMappings: EntityMapping[] = [],
+    excludedTypes: EntityType[] = []
   ): AnonymizationResult {
     const startTime = performance.now();
     if (!text || text.trim() === '') {
@@ -41,9 +42,11 @@ export class AnonymizerEngine {
     }
 
     const matches: RawMatch[] = [];
+    const excludedSet = new Set<EntityType>(excludedTypes);
 
     // 1. Process custom rules first (user priority)
-    for (const rule of customRules) {
+    if (!excludedSet.has('CUSTOM')) {
+      for (const rule of customRules) {
       if (!rule.text || rule.text.trim() === '') continue;
 
       try {
@@ -75,9 +78,11 @@ export class AnonymizerEngine {
         console.warn('Invalid custom rule pattern:', rule.text, err);
       }
     }
+    }
 
     // 2. Process built-in detection rules
     for (const rule of DETECTION_RULES) {
+      if (excludedSet.has(rule.type)) continue;
       const regex = new RegExp(rule.pattern.source, rule.pattern.flags);
       let m: RegExpExecArray | null;
 
@@ -144,6 +149,7 @@ export class AnonymizerEngine {
 
     // Seed with existing mappings if any
     for (const em of existingMappings) {
+      if (excludedSet.has(em.type)) continue;
       const key = `${em.type}:::${em.originalValue.toLowerCase()}`;
       mappingMap.set(key, { ...em, count: 0 });
       // update counters to avoid collisions

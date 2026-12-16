@@ -1,19 +1,30 @@
 'use client';
 
-import React, { useState, useEffect, useCallback, useRef } from 'react';
+import React, { useState, useEffect, useCallback, useRef, useMemo } from 'react';
+import Link from 'next/link';
+import { useRouter } from 'next/navigation';
 import { Header } from '@/components/Header';
 import { StatsPanel } from '@/components/StatsPanel';
 import { DualEditor } from '@/components/DualEditor';
 import { EntityInspector } from '@/components/EntityInspector';
 import { AiResponseViewer } from '@/components/AiResponseViewer';
 import { CustomEntitiesModal } from '@/components/CustomEntitiesModal';
+import { CategoryFilterModal } from '@/components/CategoryFilterModal';
 import { AiConfigModal } from '@/components/AiConfigModal';
 import { PrivacyModal } from '@/components/PrivacyModal';
 import { AnonymizerEngine } from '@/lib/anonymizer/engine';
-import { EntityMapping, CustomRule, TokenUsageStats, DeanonymizationResult } from '@/lib/anonymizer/types';
-import { SamplePrompt, SAMPLE_PROMPTS } from '@/lib/anonymizer/samples';
+import { ENTITY_CATEGORIES } from '@/lib/anonymizer/categories';
+import {
+  EntityMapping,
+  EntityType,
+  CustomRule,
+  TokenUsageStats,
+  DeanonymizationResult,
+} from '@/lib/anonymizer/types';
+import { SamplePrompt } from '@/lib/anonymizer/samples';
 import { getModelMeta, estimateTokenCount, SUPPORTED_MODELS } from '@/lib/ai/providers';
 import { copyToClipboard } from '@/lib/clipboard';
+import { ApiKeySourcePref, PublicSettings, PublicUser } from '@/lib/client-types';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -23,9 +34,18 @@ import {
   Copy,
   Check,
   Settings2,
+  Filter,
 } from 'lucide-react';
 
 export default function Home() {
+  const router = useRouter();
+
+  // Auth & Server Settings state
+  const [authLoading, setAuthLoading] = useState(true);
+  const [currentUser, setCurrentUser] = useState<PublicUser | null>(null);
+  const [publicSettings, setPublicSettings] = useState<PublicSettings | null>(null);
+  const [localExcludedCategories, setLocalExcludedCategories] = useState<EntityType[]>([]);
+
   // State for prompt texts
   const [originalText, setOriginalText] = useState('');
   const [anonymizedText, setAnonymizedText] = useState('');
@@ -34,6 +54,7 @@ export default function Home() {
 
   // Modals state
   const [isCustomModalOpen, setIsCustomModalOpen] = useState(false);
+  const [isCategoryModalOpen, setIsCategoryModalOpen] = useState(false);
   const [isAiConfigOpen, setIsAiConfigOpen] = useState(false);
   const [isPrivacyModalOpen, setIsPrivacyModalOpen] = useState(false);
 
@@ -42,6 +63,7 @@ export default function Home() {
   const [aiModel, setAiModel] = useState<string>('mock-ai-assistant');
   const [customApiModel, setCustomApiModel] = useState<string>('');
   const [aiApiKey, setAiApiKey] = useState<string>('');
+  const [apiKeySource, setApiKeySource] = useState<ApiKeySourcePref>('auto');
 
   // AI execution state
   const [isSendingAi, setIsSendingAi] = useState(false);
@@ -77,14 +99,41 @@ export default function Home() {
   // Track if text is currently being edited to avoid loop feedback
   const isInternalUpdate = useRef(false);
 
-  // Load saved settings from localStorage on initial mount
+  const effectiveExcludedCategories = useMemo(() => {
+    const globalList = publicSettings?.excludedCategories || [];
+    return Array.from(new Set<EntityType>([...globalList, ...localExcludedCategories]));
+  }, [publicSettings, localExcludedCategories]);
+
+  const fetchSessionAndSettings = useCallback(async () => {
+    try {
+      const res = await fetch('/api/auth/me');
+      if (res.status === 401) {
+        router.replace('/login');
+        return;
+      }
+      if (res.ok) {
+        const data = await res.json();
+        setCurrentUser(data.user);
+        setPublicSettings(data.settings);
+      }
+    } catch (err) {
+      console.warn('Could not load session', err);
+    } finally {
+      setAuthLoading(false);
+    }
+  }, [router]);
+
+  // Load saved preferences from localStorage & verify session on initial mount
   useEffect(() => {
+    fetchSessionAndSettings();
     try {
       const savedProvider = localStorage.getItem('anonymizer_ai_provider');
       const savedModel = localStorage.getItem('anonymizer_ai_model');
       const savedCustomApiModel = localStorage.getItem('anonymizer_custom_api_model');
-      const savedKey = localStorage.getItem('anonymizer_ai_key');
+      const savedApiKeySource = localStorage.getItem('anonymizer_api_key_source');
       const savedCustomRules = localStorage.getItem('anonymizer_custom_rules');
+      // Remove legacy plaintext API key from localStorage for server-side security
+      localStorage.removeItem('anonymizer_ai_key');
 
       const targetProvider: 'openai' | 'anthropic' | 'mock' =
         savedProvider && ['openai', 'anthropic', 'mock'].includes(savedProvider)
@@ -101,28 +150,33 @@ export default function Home() {
       }
 
       if (savedCustomApiModel) setCustomApiModel(savedCustomApiModel);
-      if (savedKey) setAiApiKey(savedKey);
+      if (
+        savedApiKeySource &&
+        ['auto', 'account', 'global', 'manual'].includes(savedApiKeySource)
+      ) {
+        setApiKeySource(savedApiKeySource as ApiKeySourcePref);
+      }
       if (savedCustomRules) {
         setCustomRules(JSON.parse(savedCustomRules));
       }
     } catch (e) {
       console.warn('Could not read from localStorage', e);
     }
-  }, []);
+  }, [fetchSessionAndSettings]);
 
-  // Save settings when changed
+  // Save non-secret preferences when changed
   useEffect(() => {
     try {
       localStorage.setItem('anonymizer_ai_provider', aiProvider);
       localStorage.setItem('anonymizer_ai_model', aiModel);
+      localStorage.setItem('anonymizer_api_key_source', apiKeySource);
       if (customApiModel) localStorage.setItem('anonymizer_custom_api_model', customApiModel);
       else localStorage.removeItem('anonymizer_custom_api_model');
-      if (aiApiKey) localStorage.setItem('anonymizer_ai_key', aiApiKey);
       localStorage.setItem('anonymizer_custom_rules', JSON.stringify(customRules));
     } catch (e) {
       console.warn('Could not write to localStorage', e);
     }
-  }, [aiProvider, aiModel, customApiModel, aiApiKey, customRules]);
+  }, [aiProvider, aiModel, apiKeySource, customApiModel, customRules]);
 
   // Keep tokenStats updated with current model metadata
   useEffect(() => {
@@ -141,14 +195,23 @@ export default function Home() {
 
   // Core anonymization handler
   const handlePerformAnonymization = useCallback(
-    (textToProcess: string, rulesToUse: CustomRule[] = customRules) => {
+    (
+      textToProcess: string,
+      rulesToUse: CustomRule[] = customRules,
+      excludedToUse: EntityType[] = effectiveExcludedCategories
+    ) => {
       if (!textToProcess.trim()) {
         setAnonymizedText('');
         setMappings([]);
         return;
       }
 
-      const result = AnonymizerEngine.anonymize(textToProcess, rulesToUse, mappings);
+      const result = AnonymizerEngine.anonymize(
+        textToProcess,
+        rulesToUse,
+        mappings,
+        excludedToUse
+      );
       isInternalUpdate.current = true;
       setAnonymizedText(result.anonymizedText);
       setMappings(result.mappings);
@@ -156,8 +219,47 @@ export default function Home() {
         isInternalUpdate.current = false;
       }, 50);
     },
-    [customRules, mappings]
+    [customRules, mappings, effectiveExcludedCategories]
   );
+
+  // Reload prompt from History if requested via sessionStorage, and re-run on category change
+  useEffect(() => {
+    if (authLoading) return;
+    try {
+      const promptFromHistory = sessionStorage.getItem('ai_anonymizer_load_prompt');
+      if (promptFromHistory) {
+        sessionStorage.removeItem('ai_anonymizer_load_prompt');
+        setOriginalText(promptFromHistory);
+        const result = AnonymizerEngine.anonymize(
+          promptFromHistory,
+          customRules,
+          [],
+          effectiveExcludedCategories
+        );
+        setAnonymizedText(result.anonymizedText);
+        setMappings(result.mappings);
+        return;
+      }
+    } catch {
+      // ignore sessionStorage access errors
+    }
+
+    if (originalText.trim()) {
+      const result = AnonymizerEngine.anonymize(
+        originalText,
+        customRules,
+        mappings,
+        effectiveExcludedCategories
+      );
+      isInternalUpdate.current = true;
+      setAnonymizedText(result.anonymizedText);
+      setMappings(result.mappings);
+      setTimeout(() => {
+        isInternalUpdate.current = false;
+      }, 50);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [authLoading, effectiveExcludedCategories]);
 
   // When original text changes in left box
   const handleOriginalChange = (newText: string) => {
@@ -194,13 +296,38 @@ export default function Home() {
     const updated = mappings.map((m) => (m.id === id ? { ...m, enabled: !m.enabled } : m));
 
     // Recompute anonymized text with updated enabled mappings
-    const result = AnonymizerEngine.anonymize(originalText, customRules, updated);
+    const result = AnonymizerEngine.anonymize(
+      originalText,
+      customRules,
+      updated,
+      effectiveExcludedCategories
+    );
     isInternalUpdate.current = true;
     setMappings(result.mappings);
     setAnonymizedText(result.anonymizedText);
     setTimeout(() => {
       isInternalUpdate.current = false;
     }, 50);
+  };
+
+  // Save global category exclusions (Admin)
+  const handleSaveGlobalExclusions = async (nextExcluded: EntityType[]) => {
+    const res = await fetch('/api/admin/settings', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ excludedCategories: nextExcluded }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      setErrorMessage(data.error || 'Impossibile salvare le esclusioni globali.');
+      return;
+    }
+    setPublicSettings(data.settings);
+  };
+
+  const handleLogout = async () => {
+    await fetch('/api/auth/logout', { method: 'POST' });
+    router.replace('/login');
   };
 
   // Add custom rule (with duplicate protection)
@@ -270,6 +397,31 @@ export default function Home() {
     }));
   };
 
+  const hasEffectiveApiKey = useMemo(() => {
+    if (aiProvider === 'mock') return true;
+    if (apiKeySource === 'manual') return Boolean(aiApiKey.trim());
+    if (apiKeySource === 'account') {
+      return aiProvider === 'openai'
+        ? Boolean(currentUser?.hasPersonalOpenai)
+        : Boolean(currentUser?.hasPersonalAnthropic);
+    }
+    if (apiKeySource === 'global') {
+      return aiProvider === 'openai'
+        ? Boolean(publicSettings?.hasGlobalOpenai)
+        : Boolean(publicSettings?.hasGlobalAnthropic);
+    }
+    // auto
+    const hasPersonal =
+      aiProvider === 'openai'
+        ? Boolean(currentUser?.hasPersonalOpenai)
+        : Boolean(currentUser?.hasPersonalAnthropic);
+    const hasGlobal =
+      aiProvider === 'openai'
+        ? Boolean(publicSettings?.hasGlobalOpenai)
+        : Boolean(publicSettings?.hasGlobalAnthropic);
+    return hasPersonal || hasGlobal || Boolean(aiApiKey.trim());
+  }, [aiProvider, apiKeySource, aiApiKey, currentUser, publicSettings]);
+
   // SEND TO AI WITH AUTOMATIC RESTITUTION
   const handleSendToAi = async () => {
     setErrorMessage(null);
@@ -280,9 +432,11 @@ export default function Home() {
       return;
     }
 
-    if (aiProvider !== 'mock' && (!aiApiKey || !aiApiKey.trim())) {
+    if (aiProvider !== 'mock' && !hasEffectiveApiKey) {
       setIsAiConfigOpen(true);
-      setErrorMessage(`Inserisci una chiave API valida per ${aiProvider === 'openai' ? 'OpenAI' : 'Anthropic Claude'}.`);
+      setErrorMessage(
+        `Nessuna chiave API configurata per ${aiProvider === 'openai' ? 'OpenAI' : 'Anthropic Claude'} (né personale, né globale, né manuale).`
+      );
       return;
     }
 
@@ -322,7 +476,8 @@ export default function Home() {
           provider: aiProvider,
           model: aiModel,
           customApiModel: customApiModel || undefined,
-          apiKey: aiApiKey,
+          apiKey: aiApiKey.trim() || undefined,
+          apiKeySource,
           forbiddenSecrets,
         }),
       });
@@ -392,8 +547,34 @@ export default function Home() {
       });
 
       const cacheSavingsMsg = cachedToks > 0 ? ` (⚡ ${cachedToks} token da Prompt Cache - sconto 90%)` : '';
+      const historyEligible =
+        Boolean(currentUser?.historyEnabled) &&
+        Boolean(publicSettings?.allowUserHistory || currentUser?.role === 'admin');
+
+      if (historyEligible) {
+        fetch('/api/history', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            provider: aiProvider,
+            model: data.model || meta.name || aiModel,
+            originalPrompt: originalText,
+            anonymizedPrompt: anonymizedText,
+            rawAiResponse: receivedContent,
+            restoredAiResponse: restored.restoredText,
+            mappingsCount: mappings.filter((m) => m.enabled).length,
+            tokensUsed: {
+              promptTokens: promptToks,
+              completionTokens: completionToks,
+              totalTokens: totalToks,
+              cachedTokens: cachedToks,
+            },
+          }),
+        }).catch((histErr) => console.warn('Salvataggio cronologia fallito:', histErr));
+      }
+
       setSecurityNotification(
-        `Risposta AI ricevuta in ${latency}ms${cacheSavingsMsg}! ${restored.restorationsCount} etichette ripristinate automaticamente.`
+        `Risposta AI ricevuta in ${latency}ms${cacheSavingsMsg}! ${restored.restorationsCount} etichette ripristinate automaticamente.${historyEligible ? ' Salvata in cronologia.' : ''}`
       );
     } catch (err: unknown) {
       console.error('Send to AI error:', err);
@@ -405,20 +586,73 @@ export default function Home() {
     }
   };
 
+  if (authLoading) {
+    return (
+      <div className="min-h-screen bg-slate-100/70 dark:bg-slate-950 flex items-center justify-center text-sm text-slate-500">
+        Verifica sessione in corso...
+      </div>
+    );
+  }
+
   return (
     <div className="min-h-screen bg-slate-100/70 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col font-sans">
       {/* Top Navigation & Controls */}
       <Header
         onSelectSample={handleSelectSample}
         onOpenCustomRules={() => setIsCustomModalOpen(true)}
+        onOpenCategoryFilters={() => setIsCategoryModalOpen(true)}
         onOpenAiConfig={() => setIsAiConfigOpen(true)}
         onOpenPrivacyInfo={() => setIsPrivacyModalOpen(true)}
-        hasApiKey={Boolean(aiApiKey || aiProvider === 'mock')}
+        onLogout={handleLogout}
+        hasApiKey={hasEffectiveApiKey}
         activeModelName={getModelMeta(aiModel).name}
+        excludedCategoriesCount={effectiveExcludedCategories.length}
+        currentUser={currentUser}
       />
 
       {/* Main Content Area */}
       <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-5 space-y-5">
+        {currentUser?.mustChangePassword && (
+          <div className="p-3 rounded-2xl bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-800 text-amber-900 dark:text-amber-200 text-xs flex flex-wrap items-center justify-between gap-2">
+            <span>
+              <strong>Sicurezza primo accesso:</strong> stai usando la password iniziale
+              predefinita. Aggiornala dal tuo account.
+            </span>
+            <Link
+              href="/admin?tab=account"
+              className="px-3 py-1 rounded-lg bg-amber-600 text-white font-bold hover:bg-amber-500"
+            >
+              Cambia Password
+            </Link>
+          </div>
+        )}
+
+        {effectiveExcludedCategories.length > 0 && (
+          <div className="p-3 rounded-2xl bg-amber-50/70 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/80 text-amber-900 dark:text-amber-200 text-xs flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 flex-wrap">
+              <Filter className="w-4 h-4 text-amber-600 shrink-0" />
+              <span className="font-semibold">Categorie escluse dall’anonimizzazione:</span>
+              {effectiveExcludedCategories.map((t) => {
+                const label = ENTITY_CATEGORIES.find((c) => c.type === t)?.label || t;
+                return (
+                  <span
+                    key={t}
+                    className="px-2 py-0.5 rounded-full bg-amber-200/80 dark:bg-amber-900/70 text-[11px] font-bold"
+                  >
+                    {label}
+                  </span>
+                );
+              })}
+            </div>
+            <button
+              type="button"
+              onClick={() => setIsCategoryModalOpen(true)}
+              className="text-xs font-bold underline hover:opacity-80"
+            >
+              Modifica Categorie
+            </button>
+          </div>
+        )}
         {/* ALWAYS VISIBLE STATS BOX (Required by user) */}
         <StatsPanel
           stats={tokenStats}
@@ -581,6 +815,16 @@ export default function Home() {
         onRemoveRule={handleRemoveCustomRule}
       />
 
+      <CategoryFilterModal
+        isOpen={isCategoryModalOpen}
+        onClose={() => setIsCategoryModalOpen(false)}
+        isAdmin={currentUser?.role === 'admin'}
+        globalExcludedCategories={publicSettings?.excludedCategories || []}
+        localExcludedCategories={localExcludedCategories}
+        onSaveGlobalExclusions={handleSaveGlobalExclusions}
+        onChangeLocalExclusions={setLocalExcludedCategories}
+      />
+
       <AiConfigModal
         isOpen={isAiConfigOpen}
         onClose={() => setIsAiConfigOpen(false)}
@@ -590,8 +834,13 @@ export default function Home() {
         onChangeModel={setAiModel}
         apiKey={aiApiKey}
         onChangeApiKey={setAiApiKey}
+        apiKeySource={apiKeySource}
+        onChangeApiKeySource={setApiKeySource}
         customApiModel={customApiModel}
         onChangeCustomApiModel={setCustomApiModel}
+        currentUser={currentUser}
+        publicSettings={publicSettings}
+        onRefreshSession={fetchSessionAndSettings}
       />
 
       <PrivacyModal

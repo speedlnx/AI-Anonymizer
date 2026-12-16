@@ -12,8 +12,12 @@ import {
   ChevronDown,
   ChevronUp,
   Settings2,
+  Globe,
+  User as UserIcon,
+  CheckCircle2,
 } from 'lucide-react';
 import { SUPPORTED_MODELS } from '@/lib/ai/providers';
+import { ApiKeySourcePref, PublicSettings, PublicUser } from '@/lib/client-types';
 
 interface AiConfigModalProps {
   isOpen: boolean;
@@ -24,8 +28,13 @@ interface AiConfigModalProps {
   onChangeModel: (model: string) => void;
   apiKey: string;
   onChangeApiKey: (apiKey: string) => void;
+  apiKeySource: ApiKeySourcePref;
+  onChangeApiKeySource: (source: ApiKeySourcePref) => void;
   customApiModel: string;
   onChangeCustomApiModel: (val: string) => void;
+  currentUser: PublicUser | null;
+  publicSettings: PublicSettings | null;
+  onRefreshSession: () => Promise<void>;
 }
 
 export function AiConfigModal({
@@ -37,11 +46,18 @@ export function AiConfigModal({
   onChangeModel,
   apiKey,
   onChangeApiKey,
+  apiKeySource,
+  onChangeApiKeySource,
   customApiModel,
   onChangeCustomApiModel,
+  currentUser,
+  publicSettings,
+  onRefreshSession,
 }: AiConfigModalProps) {
   const [showKey, setShowKey] = useState(false);
   const [showAdvanced, setShowAdvanced] = useState(false);
+  const [savingKey, setSavingKey] = useState(false);
+  const [keyFeedback, setKeyFeedback] = useState<string | null>(null);
 
   const currentModels = SUPPORTED_MODELS.filter((m) => m.provider === provider);
 
@@ -54,6 +70,7 @@ export function AiConfigModal({
   if (!isOpen) return null;
 
   const handleProviderSelect = (newProvider: 'openai' | 'anthropic' | 'mock') => {
+    setKeyFeedback(null);
     onChangeProvider(newProvider);
     const available = SUPPORTED_MODELS.filter((m) => m.provider === newProvider);
     if (available.length > 0) {
@@ -62,8 +79,72 @@ export function AiConfigModal({
   };
 
   const selectedModelMeta = currentModels.find((m) => m.id === model);
+  const isAdmin = currentUser?.role === 'admin';
+  const canSavePersonal = Boolean(publicSettings?.allowUserApiKeys || isAdmin);
 
-  // Common official API model IDs for quick selection
+  const hasPersonalKey =
+    provider === 'openai'
+      ? Boolean(currentUser?.hasPersonalOpenai)
+      : provider === 'anthropic'
+        ? Boolean(currentUser?.hasPersonalAnthropic)
+        : false;
+  const personalPreview =
+    provider === 'openai'
+      ? currentUser?.personalOpenaiPreview
+      : provider === 'anthropic'
+        ? currentUser?.personalAnthropicPreview
+        : '';
+
+  const hasGlobalKey =
+    provider === 'openai'
+      ? Boolean(publicSettings?.hasGlobalOpenai)
+      : provider === 'anthropic'
+        ? Boolean(publicSettings?.hasGlobalAnthropic)
+        : false;
+  const globalPreview =
+    provider === 'openai'
+      ? publicSettings?.globalOpenaiPreview
+      : provider === 'anthropic'
+        ? publicSettings?.globalAnthropicPreview
+        : '';
+
+  const handleSaveKeyToServer = async (target: 'account' | 'global') => {
+    if (provider === 'mock' || !apiKey.trim()) return;
+    setSavingKey(true);
+    setKeyFeedback(null);
+    try {
+      const res =
+        target === 'account'
+          ? await fetch('/api/account/api-keys', {
+              method: 'PUT',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ [provider]: apiKey.trim() }),
+            })
+          : await fetch('/api/admin/settings', {
+              method: 'PUT',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ globalApiKeys: { [provider]: apiKey.trim() } }),
+            });
+
+      const data = await res.json();
+      if (!res.ok) {
+        setKeyFeedback(data.error || 'Errore durante il salvataggio della chiave.');
+        return;
+      }
+
+      localStorage.removeItem('anonymizer_ai_key');
+      onChangeApiKey('');
+      await onRefreshSession();
+      setKeyFeedback(
+        target === 'account'
+          ? 'Chiave salvata in modo cifrato sul tuo account!'
+          : 'Chiave globale aziendale salvata in modo cifrato!'
+      );
+    } finally {
+      setSavingKey(false);
+    }
+  };
+
   const anthropicPresets = [
     { label: 'Claude Haiku 5.5', id: 'claude-haiku-5-5', desc: 'Ultra-veloce ed efficiente' },
     { label: 'Claude Sonnet 5.5', id: 'claude-sonnet-5-5', desc: 'Coding & analisi bilanciata' },
@@ -90,6 +171,7 @@ export function AiConfigModal({
             </div>
           </div>
           <button
+            type="button"
             onClick={onClose}
             className="p-1.5 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
           >
@@ -178,11 +260,67 @@ export function AiConfigModal({
 
           {/* API Key (only when not mock) */}
           {provider !== 'mock' ? (
-            <div className="space-y-2 bg-slate-50 dark:bg-slate-800/40 p-4 rounded-2xl border border-slate-200 dark:border-slate-800">
-              <div className="flex items-center justify-between">
+            <div className="space-y-3 bg-slate-50 dark:bg-slate-800/40 p-4 rounded-2xl border border-slate-200 dark:border-slate-800">
+              {/* Server Key Status Badges */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px]">
+                <div className="p-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700">
+                  <div className="flex items-center gap-1 font-bold text-slate-700 dark:text-slate-200">
+                    <UserIcon className="w-3 h-3 text-indigo-500" />
+                    <span>Chiave Account</span>
+                  </div>
+                  <div className="mt-0.5 font-mono text-[10px]">
+                    {hasPersonalKey ? (
+                      <span className="text-emerald-600 dark:text-emerald-400">
+                        Attiva ({personalPreview})
+                      </span>
+                    ) : (
+                      <span className="text-slate-400">Non salvata</span>
+                    )}
+                  </div>
+                </div>
+
+                <div className="p-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700">
+                  <div className="flex items-center gap-1 font-bold text-slate-700 dark:text-slate-200">
+                    <Globe className="w-3 h-3 text-emerald-500" />
+                    <span>Chiave Globale</span>
+                  </div>
+                  <div className="mt-0.5 font-mono text-[10px]">
+                    {hasGlobalKey ? (
+                      <span className="text-emerald-600 dark:text-emerald-400">
+                        Attiva ({globalPreview})
+                      </span>
+                    ) : (
+                      <span className="text-slate-400">Non configurata</span>
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              {/* Key Source Preference */}
+              <div className="space-y-1">
+                <label className="text-[11px] font-bold text-slate-600 dark:text-slate-400">
+                  Sorgente Chiave API utilizzata:
+                </label>
+                <select
+                  value={apiKeySource}
+                  onChange={(e) => onChangeApiKeySource(e.target.value as ApiKeySourcePref)}
+                  className="w-full px-3 py-1.5 text-xs bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl text-slate-800 dark:text-slate-200"
+                >
+                  <option value="auto">Automatica (Personale &gt; Globale &gt; Manuale)</option>
+                  {hasGlobalKey && <option value="global">Usa sempre Chiave Globale</option>}
+                  {hasPersonalKey && canSavePersonal && (
+                    <option value="account">Usa sempre Chiave Personale</option>
+                  )}
+                  <option value="manual">Usa Chiave Manuale (solo questa sessione)</option>
+                </select>
+              </div>
+
+              <div className="flex items-center justify-between pt-1">
                 <label className="text-xs font-bold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
                   <Key className="w-3.5 h-3.5 text-indigo-500" />
-                  <span>Chiave API {provider === 'openai' ? 'OpenAI' : 'Anthropic'}</span>
+                  <span>
+                    Inserisci / Aggiorna Chiave {provider === 'openai' ? 'OpenAI' : 'Anthropic'}
+                  </span>
                 </label>
                 <button
                   type="button"
@@ -196,18 +334,56 @@ export function AiConfigModal({
 
               <input
                 type={showKey ? 'text' : 'password'}
-                placeholder={provider === 'openai' ? 'sk-proj-...' : 'sk-ant-...'}
+                placeholder={
+                  hasPersonalKey || hasGlobalKey
+                    ? 'Chiave già salvata sul server (scrivi solo per sostituire o usare manuale)'
+                    : provider === 'openai'
+                      ? 'sk-proj-...'
+                      : 'sk-ant-...'
+                }
                 value={apiKey}
                 onChange={(e) => onChangeApiKey(e.target.value)}
                 className="w-full px-3.5 py-2 text-xs font-mono bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500 text-slate-900 dark:text-white"
               />
 
-              <div className="flex items-start gap-1.5 text-[11px] text-slate-500 mt-2">
+              {apiKey.trim().length > 0 && (
+                <div className="flex flex-wrap gap-2">
+                  {canSavePersonal && (
+                    <button
+                      type="button"
+                      disabled={savingKey}
+                      onClick={() => handleSaveKeyToServer('account')}
+                      className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-[11px] font-bold disabled:opacity-50"
+                    >
+                      Salva su Mio Account
+                    </button>
+                  )}
+                  {isAdmin && (
+                    <button
+                      type="button"
+                      disabled={savingKey}
+                      onClick={() => handleSaveKeyToServer('global')}
+                      className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-bold disabled:opacity-50"
+                    >
+                      Salva come Chiave Globale
+                    </button>
+                  )}
+                </div>
+              )}
+
+              {keyFeedback && (
+                <div className="p-2 rounded-lg bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 text-[11px] text-emerald-700 dark:text-emerald-300 flex items-center gap-1.5">
+                  <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                  <span>{keyFeedback}</span>
+                </div>
+              )}
+
+              <div className="flex items-start gap-1.5 text-[11px] text-slate-500 pt-1">
                 <ShieldCheck className="w-4 h-4 text-emerald-500 shrink-0 mt-0.5" />
                 <span>
                   <strong>Massima Privacy:</strong> Il prompt viene trasmesso al provider{' '}
-                  <u>esclusivamente in forma anonimizzata</u>. Nessun codice fiscale, IBAN o dato
-                  originale lascia mai il dispositivo in chiaro.
+                  <u>esclusivamente in forma anonimizzata</u> e le chiavi salvate sul server sono
+                  cifrate con AES-256-GCM.
                 </span>
               </div>
             </div>
@@ -215,7 +391,9 @@ export function AiConfigModal({
             <div className="p-3 bg-indigo-50 dark:bg-indigo-950/40 rounded-xl border border-indigo-100 dark:border-indigo-900 text-xs text-indigo-800 dark:text-indigo-300 flex items-start gap-2">
               <Info className="w-4 h-4 shrink-0 mt-0.5" />
               <span>
-                Il simulatore locale permette di testare immediatamente l'intero ciclo: anonimizzazione prompt, ricezione risposta AI mock con etichette, e ripristino automatico dei dati reali. Nessuna API key richiesta.
+                Il simulatore locale permette di testare immediatamente l’intero ciclo:
+                anonimizzazione prompt, ricezione risposta AI mock con etichette e ripristino
+                automatico dei dati reali. Nessuna API key richiesta.
               </span>
             </div>
           )}
@@ -303,6 +481,7 @@ export function AiConfigModal({
         {/* Footer */}
         <div className="px-6 py-3 border-t border-slate-100 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-800/40 flex justify-end">
           <button
+            type="button"
             onClick={onClose}
             className="px-5 py-2 bg-indigo-600 hover:bg-indigo-500 text-white rounded-xl text-xs font-bold transition-colors shadow-xs"
           >
