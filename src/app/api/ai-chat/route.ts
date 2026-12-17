@@ -3,8 +3,14 @@ import { estimateTokenCount, getModelMeta } from '@/lib/ai/providers';
 import { requireAuth } from '@/lib/server/auth';
 import { ApiKeySourcePref, resolveEffectiveApiKey } from '@/lib/server/store';
 
+interface ChatMessageInput {
+  role: 'user' | 'assistant';
+  content: string;
+}
+
 interface RequestBody {
-  prompt: string;
+  prompt?: string;
+  messages?: ChatMessageInput[];
   systemPrompt?: string;
   provider: 'openai' | 'anthropic' | 'mock';
   model: string;
@@ -36,7 +42,8 @@ export async function POST(req: NextRequest) {
   try {
     const body: RequestBody = await req.json();
     const {
-      prompt,
+      prompt = '',
+      messages: rawMessages,
       systemPrompt,
       provider,
       model,
@@ -48,7 +55,22 @@ export async function POST(req: NextRequest) {
       stream = false,
     } = body;
 
-    if (!prompt || typeof prompt !== 'string') {
+    const effectiveMessages: ChatMessageInput[] =
+      Array.isArray(rawMessages) && rawMessages.length > 0
+        ? rawMessages
+            .filter(
+              (m): m is ChatMessageInput =>
+                Boolean(m) &&
+                (m.role === 'user' || m.role === 'assistant') &&
+                typeof m.content === 'string' &&
+                m.content.trim().length > 0
+            )
+            .map((m) => ({ role: m.role, content: m.content }))
+        : prompt && typeof prompt === 'string' && prompt.trim().length > 0
+          ? [{ role: 'user', content: prompt }]
+          : [];
+
+    if (effectiveMessages.length === 0) {
       return NextResponse.json(
         {
           error: 'Prompt mancante o non valido.',
@@ -58,11 +80,13 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    const combinedOutgoingText = effectiveMessages.map((m) => m.content).join('\n');
+
     // --- ZERO-LEAK SECURITY VERIFICATION ---
     if (Array.isArray(forbiddenSecrets) && forbiddenSecrets.length > 0) {
       for (const secret of forbiddenSecrets) {
         if (secret && typeof secret === 'string' && secret.trim().length >= 4) {
-          if (prompt.includes(secret.trim())) {
+          if (combinedOutgoingText.includes(secret.trim())) {
             return NextResponse.json(
               {
                 error:
@@ -79,7 +103,9 @@ export async function POST(req: NextRequest) {
 
     // --- MOCK PROVIDER (Test locale senza API key) ---
     if (provider === 'mock') {
-      const tagMatches = prompt.match(/\[[A-Z_]+_\d+\]/g) || [];
+      const lastUserMsg =
+        [...effectiveMessages].reverse().find((m) => m.role === 'user')?.content || prompt;
+      const tagMatches = lastUserMsg.match(/\[[A-Z_]+_\d+\]/g) || [];
       const uniqueTags = Array.from(new Set(tagMatches));
 
       const tagsMentionText =
@@ -87,9 +113,14 @@ export async function POST(req: NextRequest) {
           ? `\n\nHo elaborato i seguenti riferimenti anonimizzati ricevuti:\n${uniqueTags.map((t) => `- ${t}`).join('\n')}`
           : '';
 
-      const mockResponse = `Ricevuta la tua richiesta!\n\nAnalisi completata con successo in totale sicurezza. I parametri elaborati confermano che tutti i riferimenti sono stati gestiti nel pieno rispetto degli standard di anonimizzazione e riservatezza.${tagsMentionText}\n\nConfermo che l'operazione per l'entità indicata è stata registrata con esito positivo.`;
+      const turnNote =
+        effectiveMessages.length > 1
+          ? ` (Turno #${Math.ceil(effectiveMessages.length / 2)} della conversazione)`
+          : '';
 
-      const promptTokens = estimateTokenCount(prompt + (systemPrompt || ''));
+      const mockResponse = `Ricevuta la tua richiesta${turnNote}!\n\nAnalisi completata con successo in totale sicurezza. I parametri elaborati confermano che tutti i riferimenti sono stati gestiti nel pieno rispetto degli standard di anonimizzazione e riservatezza.${tagsMentionText}\n\nConfermo che l'operazione per l'entità indicata è stata registrata con esito positivo.`;
+
+      const promptTokens = estimateTokenCount(combinedOutgoingText + (systemPrompt || ''));
       const completionTokens = estimateTokenCount(mockResponse);
 
       return NextResponse.json({
@@ -125,7 +156,9 @@ export async function POST(req: NextRequest) {
       if (systemPrompt && systemPrompt.trim()) {
         messages.push({ role: 'system', content: systemPrompt });
       }
-      messages.push({ role: 'user', content: prompt });
+      for (const m of effectiveMessages) {
+        messages.push({ role: m.role, content: m.content });
+      }
 
       const callOpenAI = async (modelName: string, useStream: boolean) => {
         const lower = modelName.toLowerCase();
@@ -420,18 +453,22 @@ export async function POST(req: NextRequest) {
               cache_control: { type: 'ephemeral' },
             },
           ],
-          messages: [
-            {
-              role: 'user',
-              content: [
-                {
-                  type: 'text',
-                  text: prompt,
-                  cache_control: { type: 'ephemeral' },
-                },
-              ],
-            },
-          ],
+          messages: effectiveMessages.map((m, idx) => {
+            const isLast = idx === effectiveMessages.length - 1;
+            if (isLast) {
+              return {
+                role: m.role,
+                content: [
+                  {
+                    type: 'text',
+                    text: m.content,
+                    cache_control: { type: 'ephemeral' },
+                  },
+                ],
+              };
+            }
+            return { role: m.role, content: m.content };
+          }),
         };
 
         if (tuningMode === 'disabled') {

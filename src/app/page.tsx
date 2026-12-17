@@ -18,6 +18,7 @@ import {
   EntityMapping,
   EntityType,
   CustomRule,
+  ChatTurn,
   TokenUsageStats,
   DeanonymizationResult,
 } from '@/lib/anonymizer/types';
@@ -88,6 +89,7 @@ export default function Home() {
   const [isSendingAi, setIsSendingAi] = useState(false);
   const [rawAiResponse, setRawAiResponse] = useState<string>('');
   const [deanonymizedResult, setDeanonymizedResult] = useState<DeanonymizationResult | null>(null);
+  const [conversationTurns, setConversationTurns] = useState<ChatTurn[]>([]);
   const [aiLatencyMs, setAiLatencyMs] = useState<number | undefined>(undefined);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [debugInfo, setDebugInfo] = useState<Record<string, unknown> | null>(null);
@@ -473,15 +475,14 @@ export default function Home() {
     return hasPersonal || hasGlobal || Boolean(aiApiKey.trim());
   }, [aiProvider, apiKeySource, aiApiKey, currentUser, publicSettings]);
 
-  // SEND TO AI WITH AUTOMATIC RESTITUTION
-  const handleSendToAi = async () => {
-    setErrorMessage(null);
-    setSecurityNotification(null);
-
-    if (!anonymizedText || anonymizedText.trim() === '') {
-      setErrorMessage('Nessun prompt anonimizzato da inviare.');
-      return;
-    }
+  // Shared AI turn execution (supports initial prompt & multi-turn follow-ups)
+  const executeAiTurn = async (params: {
+    userOriginal: string;
+    userAnonymized: string;
+    priorTurns: ChatTurn[];
+    activeMappings: EntityMapping[];
+  }) => {
+    const { userOriginal, userAnonymized, priorTurns, activeMappings } = params;
 
     if (aiProvider !== 'mock' && !hasEffectiveApiKey) {
       setIsAiConfigOpen(true);
@@ -492,8 +493,7 @@ export default function Home() {
     }
 
     // --- ZERO-LEAK CLIENT PRE-FLIGHT VERIFICATION ---
-    // Assert that no original sensitive value is present in the payload to be sent!
-    const audit = AnonymizerEngine.auditForDataLeak(anonymizedText, mappings);
+    const audit = AnonymizerEngine.auditForDataLeak(userAnonymized, activeMappings);
     if (!audit.safe) {
       setErrorMessage(
         `BLOCCO DI SICUREZZA ZERO-LEAK: Rilevati dati originali in chiaro nel testo anonimizzato (${audit.leakedValues.join(
@@ -503,6 +503,20 @@ export default function Home() {
       return;
     }
 
+    const userTurn: ChatTurn = {
+      id: `turn_u_${Date.now()}`,
+      role: 'user',
+      originalText: userOriginal,
+      anonymizedText: userAnonymized,
+      timestamp: Date.now(),
+    };
+    const baseTurns = [...priorTurns, userTurn];
+    const apiMessages = baseTurns.map((t) => ({
+      role: t.role,
+      content: t.anonymizedText,
+    }));
+
+    setConversationTurns(baseTurns);
     setIsSendingAi(true);
     setErrorMessage(null);
     setDebugInfo(null);
@@ -510,8 +524,7 @@ export default function Home() {
     const startTime = Date.now();
 
     try {
-      // Collect forbidden secrets for server-side double assertion
-      const forbiddenSecrets = mappings
+      const forbiddenSecrets = activeMappings
         .filter((m) => m.enabled)
         .map((m) => m.originalValue);
 
@@ -521,7 +534,8 @@ export default function Home() {
           'Content-Type': 'application/json',
         },
         body: JSON.stringify({
-          prompt: anonymizedText,
+          prompt: userAnonymized,
+          messages: apiMessages,
           systemPrompt:
             'Sei un assistente AI professionale e accurato. Rispondi in italiano mantenendo inalterati i codici e le etichette segnaposto (come [CODICE_FISCALE_X], [IBAN_X], [EMAIL_X], ecc.) esattamente nella forma in cui ti sono stati forniti.',
           provider: aiProvider,
@@ -535,6 +549,7 @@ export default function Home() {
       });
 
       const contentType = res.headers.get('content-type') || '';
+      const assistantTurnId = `turn_a_${Date.now()}`;
       let data: {
         content?: string;
         usage?: {
@@ -582,8 +597,21 @@ export default function Home() {
 
               if (evt.type === 'delta' && typeof evt.text === 'string') {
                 streamedText += evt.text;
+                const liveRestored = AnonymizerEngine.deanonymize(streamedText, activeMappings);
                 setRawAiResponse(streamedText);
-                setDeanonymizedResult(AnonymizerEngine.deanonymize(streamedText, mappings));
+                setDeanonymizedResult(liveRestored);
+                setConversationTurns([
+                  ...baseTurns,
+                  {
+                    id: assistantTurnId,
+                    role: 'assistant',
+                    originalText: liveRestored.restoredText,
+                    anonymizedText: streamedText,
+                    deanonymizedResult: liveRestored,
+                    model: resolveModelMeta(aiModel).name,
+                    timestamp: Date.now(),
+                  },
+                ]);
                 if (!scrolled) {
                   scrolled = true;
                   setTimeout(() => {
@@ -674,24 +702,34 @@ export default function Home() {
         return;
       }
 
+      const restored = AnonymizerEngine.deanonymize(receivedContent, activeMappings);
       setRawAiResponse(receivedContent);
+      setDeanonymizedResult(restored);
+      setConversationTurns([
+        ...baseTurns,
+        {
+          id: assistantTurnId,
+          role: 'assistant',
+          originalText: restored.restoredText,
+          anonymizedText: receivedContent,
+          deanonymizedResult: restored,
+          model: data.model || resolveModelMeta(aiModel).name,
+          latencyMs: latency,
+          timestamp: Date.now(),
+        },
+      ]);
 
       setTimeout(() => {
         responseSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
       }, 80);
 
-      // --- AUTOMATIC RESTITUTION (BIDIRECTIONAL DE-ANONYMIZATION) ---
-      const restored = AnonymizerEngine.deanonymize(receivedContent, mappings);
-      setDeanonymizedResult(restored);
-
       // Update Token Usage Statistics
-      const meta = getModelMeta(aiModel);
-      const promptToks = data.usage?.promptTokens || estimateTokenCount(anonymizedText);
+      const meta = resolveModelMeta(aiModel);
+      const promptToks = data.usage?.promptTokens || estimateTokenCount(userAnonymized);
       const completionToks = data.usage?.completionTokens || estimateTokenCount(receivedContent);
       const totalToks = data.usage?.totalTokens || promptToks + completionToks;
       const cachedToks = data.usage?.cachedTokens || data.usage?.cacheReadInputTokens || 0;
 
-      // Cost calculation with prompt cache savings (90% discount on cached read tokens)
       const nonCachedPromptToks = Math.max(0, promptToks - cachedToks);
       const callCost =
         (nonCachedPromptToks / 1000) * meta.costPer1kPromptUsd +
@@ -740,11 +778,11 @@ export default function Home() {
           body: JSON.stringify({
             provider: aiProvider,
             model: data.model || meta.name || aiModel,
-            originalPrompt: originalText,
-            anonymizedPrompt: anonymizedText,
+            originalPrompt: userOriginal,
+            anonymizedPrompt: userAnonymized,
             rawAiResponse: receivedContent,
             restoredAiResponse: restored.restoredText,
-            mappingsCount: mappings.filter((m) => m.enabled).length,
+            mappingsCount: activeMappings.filter((m) => m.enabled).length,
             tokensUsed: {
               promptTokens: promptToks,
               completionTokens: completionToks,
@@ -766,6 +804,45 @@ export default function Home() {
     } finally {
       setIsSendingAi(false);
     }
+  };
+
+  // SEND INITIAL PROMPT TO AI
+  const handleSendToAi = async () => {
+    setErrorMessage(null);
+    setSecurityNotification(null);
+
+    if (!anonymizedText || anonymizedText.trim() === '') {
+      setErrorMessage('Nessun prompt anonimizzato da inviare.');
+      return;
+    }
+
+    await executeAiTurn({
+      userOriginal: originalText,
+      userAnonymized: anonymizedText,
+      priorTurns: [],
+      activeMappings: mappings,
+    });
+  };
+
+  // SEND FOLLOW-UP MESSAGE IN THE SAME CONVERSATION
+  const handleSendFollowUp = async (followUpOriginal: string) => {
+    setErrorMessage(null);
+    setSecurityNotification(null);
+
+    const anonResult = AnonymizerEngine.anonymize(
+      followUpOriginal,
+      customRules,
+      mappings,
+      effectiveExcludedCategories
+    );
+    setMappings(anonResult.mappings);
+
+    await executeAiTurn({
+      userOriginal: followUpOriginal,
+      userAnonymized: anonResult.anonymizedText,
+      priorTurns: conversationTurns,
+      activeMappings: anonResult.mappings,
+    });
   };
 
   if (authLoading) {
@@ -966,16 +1043,20 @@ export default function Home() {
           onRestoreOriginal={handleRestoreOriginalFromAnonymized}
         />
 
-        {/* AI RESPONSE SECTION WITH AUTOMATIC RESTITUTION */}
+        {/* AI RESPONSE SECTION WITH AUTOMATIC RESTITUTION & FOLLOW-UP */}
         <div ref={responseSectionRef}>
-          {rawAiResponse && (
+          {(rawAiResponse || conversationTurns.length > 0) && (
             <AiResponseViewer
               rawResponse={rawAiResponse}
               deanonymizedResult={deanonymizedResult}
+              turns={conversationTurns}
+              isSending={isSendingAi}
+              onSendFollowUp={handleSendFollowUp}
               model={resolveModelMeta(aiModel).name}
               onClear={() => {
                 setRawAiResponse('');
                 setDeanonymizedResult(null);
+                setConversationTurns([]);
               }}
               latencyMs={aiLatencyMs}
             />

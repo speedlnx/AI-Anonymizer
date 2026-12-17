@@ -93,3 +93,14 @@ export interface TokenUsageStats {
   sessionCachedTokens?: number;
 }
 
+export interface ChatTurn {
+  id: string;
+  role: 'user' | 'assistant';
+  originalText: string;
+  anonymizedText: string;
+  deanonymizedResult?: DeanonymizationResult | null;
+  model?: string;
+  latencyMs?: number;
+  timestamp: number;
+}
+
