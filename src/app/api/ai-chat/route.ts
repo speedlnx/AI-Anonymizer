@@ -193,6 +193,8 @@ export async function POST(req: NextRequest) {
           cachedTokens,
         },
         model: data.model || meta.name || model,
+        truncated: data.stop_reason === 'max_tokens',
+        stopReason: data.stop_reason || null,
         keySourceUsed: resolvedKey.sourceUsed,
       });
     }
@@ -250,9 +252,9 @@ export async function POST(req: NextRequest) {
         //    reducing latency and granting up to 90% discount on cached input tokens!
         const bodyPayload: Record<string, unknown> = {
           model: modelName,
-          max_tokens: meta.maxOutputTokens || 16384,
+          max_tokens: meta.maxOutputTokens || 32768,
           output_config: {
-            effort: 'medium',
+            effort: 'low',
           },
           system: [
             {
@@ -418,6 +420,8 @@ export async function POST(req: NextRequest) {
           cachedTokens: cacheReadTokens,
         },
         model: data.model || meta.name || model,
+        truncated: data.stop_reason === 'max_tokens',
+        stopReason: data.stop_reason || null,
         keySourceUsed: resolvedKey.sourceUsed,
       });
     }

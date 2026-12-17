@@ -228,7 +228,7 @@ export function AiResponseViewer({
         <div className={`p-4 bg-white dark:bg-slate-900 flex-1 overflow-hidden flex flex-col`}>
           <div
             className={`w-full overflow-y-auto font-sans leading-relaxed text-slate-800 dark:text-slate-200 p-4 bg-slate-50/70 dark:bg-slate-800/40 rounded-xl border border-slate-200/60 dark:border-slate-800 select-text ${
-              isFullscreen ? 'flex-1 min-h-[300px]' : 'min-h-[160px] max-h-[500px]'
+              isFullscreen ? 'flex-1 min-h-[300px]' : 'min-h-[160px] max-h-[760px]'
             }`}
           >
             {renderMarkdown ? (

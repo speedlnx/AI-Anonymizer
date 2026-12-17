@@ -615,6 +615,11 @@ export default function Home() {
       });
 
       const cacheSavingsMsg = cachedToks > 0 ? ` (⚡ ${cachedToks} token da Prompt Cache - sconto 90%)` : '';
+      if (data.truncated) {
+        setErrorMessage(
+          'Attenzione: la risposta del modello ha raggiunto il limite massimo di token in uscita (max_tokens) ed è stata troncata.'
+        );
+      }
       const historyEligible =
         Boolean(currentUser?.historyEnabled) &&
         Boolean(publicSettings?.allowUserHistory || currentUser?.role === 'admin');
