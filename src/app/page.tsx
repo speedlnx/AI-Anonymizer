@@ -530,26 +530,135 @@ export default function Home() {
           apiKey: aiApiKey.trim() || undefined,
           apiKeySource,
           forbiddenSecrets,
+          stream: aiProvider !== 'mock',
         }),
       });
 
-      const data = await res.json();
-      const latency = Date.now() - startTime;
-      setAiLatencyMs(latency);
+      const contentType = res.headers.get('content-type') || '';
+      let data: {
+        content?: string;
+        usage?: {
+          promptTokens?: number;
+          completionTokens?: number;
+          totalTokens?: number;
+          cachedTokens?: number;
+          cacheReadInputTokens?: number;
+        };
+        model?: string;
+        truncated?: boolean;
+        error?: string;
+        debug?: Record<string, unknown>;
+      } = {};
 
-      if (!res.ok) {
-        setErrorMessage(data.error || `Errore richiesta AI (${res.status})`);
-        if (data.debug) {
-          setDebugInfo(data.debug);
-        } else {
+      if (res.ok && contentType.includes('application/x-ndjson') && res.body) {
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = '';
+        let streamedText = '';
+        let scrolled = false;
+        let streamError: { error: string; debug?: Record<string, unknown> } | null = null;
+
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          const lines = buffer.split('\n');
+          buffer = lines.pop() || '';
+
+          for (const line of lines) {
+            const trimmed = line.trim();
+            if (!trimmed) continue;
+            try {
+              const evt = JSON.parse(trimmed) as {
+                type?: string;
+                text?: string;
+                content?: string;
+                usage?: typeof data.usage;
+                model?: string;
+                truncated?: boolean;
+                error?: string;
+                debug?: Record<string, unknown>;
+              };
+
+              if (evt.type === 'delta' && typeof evt.text === 'string') {
+                streamedText += evt.text;
+                setRawAiResponse(streamedText);
+                setDeanonymizedResult(AnonymizerEngine.deanonymize(streamedText, mappings));
+                if (!scrolled) {
+                  scrolled = true;
+                  setTimeout(() => {
+                    responseSectionRef.current?.scrollIntoView({
+                      behavior: 'smooth',
+                      block: 'nearest',
+                    });
+                  }, 50);
+                }
+              } else if (evt.type === 'done') {
+                data = {
+                  content: typeof evt.content === 'string' ? evt.content : streamedText,
+                  usage: evt.usage,
+                  model: evt.model,
+                  truncated: evt.truncated,
+                };
+              } else if (evt.type === 'error') {
+                streamError = {
+                  error: evt.error || 'Errore durante lo streaming AI.',
+                  debug: evt.debug,
+                };
+              }
+            } catch {
+              // ignore malformed stream line
+            }
+          }
+        }
+
+        const latency = Date.now() - startTime;
+        setAiLatencyMs(latency);
+
+        if (streamError) {
+          setErrorMessage(streamError.error);
+          if (streamError.debug) setDebugInfo(streamError.debug);
+          return;
+        }
+        if (!data.content && streamedText) {
+          data.content = streamedText;
+        }
+      } else {
+        const rawText = await res.text().catch(() => '');
+        try {
+          data = rawText ? JSON.parse(rawText) : {};
+        } catch {
+          const latency = Date.now() - startTime;
+          setAiLatencyMs(latency);
+          setErrorMessage(`Errore server HTTP ${res.status} (${res.statusText || 'risposta non JSON'})`);
           setDebugInfo({
             httpStatus: res.status,
             statusText: res.statusText,
-            rawError: data,
+            rawPreview: rawText.slice(0, 600),
           });
+          return;
         }
-        return;
+
+        const latency = Date.now() - startTime;
+        setAiLatencyMs(latency);
+
+        if (!res.ok) {
+          setErrorMessage(data.error || `Errore richiesta AI (${res.status})`);
+          if (data.debug) {
+            setDebugInfo(data.debug);
+          } else {
+            setDebugInfo({
+              httpStatus: res.status,
+              statusText: res.statusText,
+              rawError: data,
+            });
+          }
+          return;
+        }
       }
+
+      const latency = Date.now() - startTime;
+      setAiLatencyMs(latency);
 
       const receivedContent = typeof data.content === 'string' ? data.content : '';
       if (!receivedContent.trim()) {
