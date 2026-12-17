@@ -105,39 +105,79 @@ export function getModelMeta(modelId: string): ModelMeta {
   );
   if (found) return found;
 
-  // Handle Claude aliases and legacy strings
-  if (normalized.includes('haiku')) {
+  // Map only explicit legacy/obsolete aliases
+  if (
+    normalized === 'claude-3-haiku-20240307' ||
+    normalized === 'claude-3-5-haiku-20241022' ||
+    normalized === 'claude-5-5-haiku'
+  ) {
     return SUPPORTED_MODELS.find((m) => m.id === 'claude-haiku-5-5')!;
   }
-  if (normalized.includes('sonnet')) {
+  if (
+    normalized === 'claude-3-5-sonnet-20241022' ||
+    normalized === 'claude-3-sonnet-20240229' ||
+    normalized === 'claude-5-5-sonnet'
+  ) {
     return SUPPORTED_MODELS.find((m) => m.id === 'claude-sonnet-5-5')!;
   }
-  if (normalized.includes('opus')) {
+  if (normalized === 'claude-3-opus-20240229' || normalized === 'claude-5-5-opus') {
     return SUPPORTED_MODELS.find((m) => m.id === 'claude-opus-5-5')!;
   }
-  if (normalized.includes('fable')) {
+  if (normalized === 'claude-5-2-fable') {
     return SUPPORTED_MODELS.find((m) => m.id === 'claude-fable-5-2')!;
   }
-
-  // Handle OpenAI aliases
-  if (normalized.includes('mini')) {
-    return SUPPORTED_MODELS.find((m) => m.id === 'gpt-4o-mini')!;
-  }
-  if (normalized.includes('gpt')) {
+  if (normalized === 'gpt-6-luna') {
     return SUPPORTED_MODELS.find((m) => m.id === 'gpt-4o')!;
   }
 
+  // For any live/dynamic model ID returned by the provider API, preserve apiModelId verbatim
+  // while inheriting sensible defaults from the closest model family.
   const isClaude = normalized.startsWith('claude');
+  if (isClaude) {
+    const familyTemplate = normalized.includes('fable')
+      ? SUPPORTED_MODELS.find((m) => m.id === 'claude-fable-5-2')!
+      : normalized.includes('opus')
+        ? SUPPORTED_MODELS.find((m) => m.id === 'claude-opus-5-5')!
+        : normalized.includes('sonnet')
+          ? SUPPORTED_MODELS.find((m) => m.id === 'claude-sonnet-5-5')!
+          : SUPPORTED_MODELS.find((m) => m.id === 'claude-haiku-5-5')!;
+
+    return {
+      ...familyTemplate,
+      id: modelId,
+      name: modelId,
+      apiModelId: modelId,
+      description: `Modello Anthropic live (${modelId})`,
+    };
+  }
+
+  const openaiTemplate = normalized.includes('mini') || normalized.includes('nano')
+    ? SUPPORTED_MODELS.find((m) => m.id === 'gpt-4o-mini')!
+    : SUPPORTED_MODELS.find((m) => m.id === 'gpt-4o')!;
+
   return {
+    ...openaiTemplate,
     id: modelId,
     name: modelId,
-    provider: isClaude ? 'anthropic' : 'openai',
-    apiModelId: isClaude ? 'claude-haiku-5-5' : 'gpt-4o',
-    contextWindow: 128000,
-    maxOutputTokens: 4096,
-    costPer1kPromptUsd: 0.002,
-    costPer1kCompletionUsd: 0.008,
-    description: 'Modello personalizzato',
+    apiModelId: modelId,
+    description: `Modello OpenAI live (${modelId})`,
+  };
+}
+
+export function buildLiveModelMeta(
+  id: string,
+  provider: 'openai' | 'anthropic',
+  displayName?: string,
+  description?: string
+): ModelMeta {
+  const base = getModelMeta(id);
+  return {
+    ...base,
+    id,
+    apiModelId: id,
+    provider,
+    name: displayName && displayName.trim() ? displayName.trim() : id,
+    description: description || base.description,
   };
 }
 

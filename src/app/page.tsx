@@ -22,7 +22,7 @@ import {
   DeanonymizationResult,
 } from '@/lib/anonymizer/types';
 import { SamplePrompt } from '@/lib/anonymizer/samples';
-import { getModelMeta, estimateTokenCount, SUPPORTED_MODELS } from '@/lib/ai/providers';
+import { getModelMeta, estimateTokenCount, ModelMeta, SUPPORTED_MODELS } from '@/lib/ai/providers';
 import { copyToClipboard } from '@/lib/clipboard';
 import { ApiKeySourcePref, PublicSettings, PublicUser } from '@/lib/client-types';
 import {
@@ -64,6 +64,25 @@ export default function Home() {
   const [customApiModel, setCustomApiModel] = useState<string>('');
   const [aiApiKey, setAiApiKey] = useState<string>('');
   const [apiKeySource, setApiKeySource] = useState<ApiKeySourcePref>('auto');
+  const [liveModelsCatalog, setLiveModelsCatalog] = useState<Record<string, ModelMeta>>({});
+
+  const resolveModelMeta = useCallback(
+    (modelId: string): ModelMeta => liveModelsCatalog[modelId] || getModelMeta(modelId),
+    [liveModelsCatalog]
+  );
+
+  const handleModelsLoaded = useCallback(
+    (_provider: 'openai' | 'anthropic', models: ModelMeta[]) => {
+      setLiveModelsCatalog((prev) => {
+        const next = { ...prev };
+        for (const m of models) {
+          next[m.id] = m;
+        }
+        return next;
+      });
+    },
+    []
+  );
 
   // AI execution state
   const [isSendingAi, setIsSendingAi] = useState(false);
@@ -146,8 +165,15 @@ export default function Home() {
       setAiProvider(targetProvider);
 
       const availableForProvider = SUPPORTED_MODELS.filter((m) => m.provider === targetProvider);
-      const isModelValid = availableForProvider.some((m) => m.id === savedModel);
-      if (isModelValid && savedModel) {
+      const isModelCompatible =
+        Boolean(savedModel) &&
+        ((targetProvider === 'mock' && savedModel === 'mock-ai-assistant') ||
+          (targetProvider === 'anthropic' && savedModel!.toLowerCase().includes('claude')) ||
+          (targetProvider === 'openai' &&
+            savedModel !== 'mock-ai-assistant' &&
+            !savedModel!.toLowerCase().includes('claude')));
+
+      if (isModelCompatible && savedModel) {
         setAiModel(savedModel);
       } else if (availableForProvider.length > 0) {
         setAiModel(availableForProvider[0].id);
@@ -180,7 +206,7 @@ export default function Home() {
 
   // Keep tokenStats updated with current model metadata
   useEffect(() => {
-    const meta = getModelMeta(aiModel);
+    const meta = resolveModelMeta(aiModel);
     setTokenStats((prev) => {
       const remaining = Math.max(0, meta.contextWindow - prev.sessionTotalTokens);
       return {
@@ -191,7 +217,7 @@ export default function Home() {
         tokensRemaining: remaining,
       };
     });
-  }, [aiModel, aiProvider]);
+  }, [aiModel, aiProvider, resolveModelMeta]);
 
   // Core anonymization handler
   const handlePerformAnonymization = useCallback(
@@ -832,7 +858,7 @@ export default function Home() {
             <AiResponseViewer
               rawResponse={rawAiResponse}
               deanonymizedResult={deanonymizedResult}
-              model={getModelMeta(aiModel).name}
+              model={resolveModelMeta(aiModel).name}
               onClear={() => {
                 setRawAiResponse('');
                 setDeanonymizedResult(null);
@@ -882,6 +908,7 @@ export default function Home() {
         currentUser={currentUser}
         publicSettings={publicSettings}
         onRefreshSession={fetchSessionAndSettings}
+        onModelsLoaded={handleModelsLoaded}
       />
 
       <PrivacyModal

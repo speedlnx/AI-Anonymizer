@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useState, useCallback, useEffect } from 'react';
 import {
   X,
   Key,
@@ -15,8 +15,9 @@ import {
   Globe,
   User as UserIcon,
   CheckCircle2,
+  RefreshCw,
 } from 'lucide-react';
-import { SUPPORTED_MODELS } from '@/lib/ai/providers';
+import { ModelMeta, SUPPORTED_MODELS } from '@/lib/ai/providers';
 import { ApiKeySourcePref, PublicSettings, PublicUser } from '@/lib/client-types';
 
 interface AiConfigModalProps {
@@ -35,6 +36,7 @@ interface AiConfigModalProps {
   currentUser: PublicUser | null;
   publicSettings: PublicSettings | null;
   onRefreshSession: () => Promise<void>;
+  onModelsLoaded?: (provider: 'openai' | 'anthropic', models: ModelMeta[]) => void;
 }
 
 export function AiConfigModal({
@@ -53,15 +55,73 @@ export function AiConfigModal({
   currentUser,
   publicSettings,
   onRefreshSession,
+  onModelsLoaded,
 }: AiConfigModalProps) {
   const [showKey, setShowKey] = useState(false);
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [savingKey, setSavingKey] = useState(false);
   const [keyFeedback, setKeyFeedback] = useState<string | null>(null);
+  const [liveModels, setLiveModels] = useState<Partial<Record<'openai' | 'anthropic', ModelMeta[]>>>({});
+  const [modelsSource, setModelsSource] = useState<Partial<Record<'openai' | 'anthropic', 'live' | 'static'>>>({});
+  const [loadingModels, setLoadingModels] = useState(false);
+  const [modelsNotice, setModelsNotice] = useState<string | null>(null);
 
-  const currentModels = SUPPORTED_MODELS.filter((m) => m.provider === provider);
+  const staticModels = SUPPORTED_MODELS.filter((m) => m.provider === provider);
+  const currentModels =
+    provider !== 'mock' && liveModels[provider] && liveModels[provider]!.length > 0
+      ? liveModels[provider]!
+      : staticModels;
 
-  React.useEffect(() => {
+  const fetchLiveModels = useCallback(
+    async (targetProvider: 'openai' | 'anthropic' | 'mock' = provider) => {
+      if (targetProvider === 'mock') {
+        setModelsNotice(null);
+        return;
+      }
+      setLoadingModels(true);
+      setModelsNotice(null);
+      try {
+        const res = await fetch('/api/ai-models', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            provider: targetProvider,
+            apiKey: apiKey.trim() || undefined,
+            apiKeySource,
+          }),
+        });
+        const data = await res.json();
+        if (Array.isArray(data.models) && data.models.length > 0) {
+          setLiveModels((prev) => ({ ...prev, [targetProvider]: data.models }));
+          setModelsSource((prev) => ({
+            ...prev,
+            [targetProvider]: data.source === 'live' ? 'live' : 'static',
+          }));
+          if (data.source === 'live' && onModelsLoaded) {
+            onModelsLoaded(targetProvider, data.models);
+          }
+        }
+        if (data.error) {
+          setModelsNotice(data.error);
+        } else if (data.warning) {
+          setModelsNotice(data.warning);
+        }
+      } catch {
+        setModelsNotice('Errore di rete durante il recupero dei modelli dal provider.');
+      } finally {
+        setLoadingModels(false);
+      }
+    },
+    [provider, apiKey, apiKeySource, onModelsLoaded]
+  );
+
+  useEffect(() => {
+    if (isOpen && provider !== 'mock') {
+      void fetchLiveModels(provider);
+    }
+  }, [isOpen, provider, apiKeySource]);
+
+  useEffect(() => {
     if (isOpen && currentModels.length > 0 && !currentModels.some((m) => m.id === model)) {
       onChangeModel(currentModels[0].id);
     }
@@ -71,8 +131,12 @@ export function AiConfigModal({
 
   const handleProviderSelect = (newProvider: 'openai' | 'anthropic' | 'mock') => {
     setKeyFeedback(null);
+    setModelsNotice(null);
     onChangeProvider(newProvider);
-    const available = SUPPORTED_MODELS.filter((m) => m.provider === newProvider);
+    const available =
+      newProvider !== 'mock' && liveModels[newProvider] && liveModels[newProvider]!.length > 0
+        ? liveModels[newProvider]!
+        : SUPPORTED_MODELS.filter((m) => m.provider === newProvider);
     if (available.length > 0) {
       onChangeModel(available[0].id);
     }
@@ -135,6 +199,7 @@ export function AiConfigModal({
       localStorage.removeItem('anonymizer_ai_key');
       onChangeApiKey('');
       await onRefreshSession();
+      void fetchLiveModels(provider);
       setKeyFeedback(
         target === 'account'
           ? 'Chiave salvata in modo cifrato sul tuo account!'
@@ -145,12 +210,7 @@ export function AiConfigModal({
     }
   };
 
-  const anthropicPresets = [
-    { label: 'Claude Haiku 5.5', id: 'claude-haiku-5-5', desc: 'Ultra-veloce ed efficiente' },
-    { label: 'Claude Sonnet 5.5', id: 'claude-sonnet-5-5', desc: 'Coding & analisi bilanciata' },
-    { label: 'Claude Opus 5.5', id: 'claude-opus-5-5', desc: 'Massimo ragionamento' },
-    { label: 'Claude Fable 5.2', id: 'claude-fable-5-2', desc: 'Ricerca avanzata & multi-agente' },
-  ];
+  const activeModelsSource = provider !== 'mock' ? modelsSource[provider] : 'static';
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs">
@@ -230,10 +290,46 @@ export function AiConfigModal({
 
           {/* Model Selection */}
           <div className="space-y-2">
-            <label className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-              Modello Selezionato
-            </label>
-            <div className="space-y-1.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <label className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                  Modello Selezionato
+                </label>
+                {provider !== 'mock' && (
+                  <span
+                    className={`text-[10px] px-2 py-0.5 rounded-full font-semibold ${
+                      activeModelsSource === 'live'
+                        ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950/70 dark:text-emerald-300'
+                        : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-400'
+                    }`}
+                  >
+                    {activeModelsSource === 'live'
+                      ? `Live da API (${currentModels.length})`
+                      : 'Lista predefinita'}
+                  </span>
+                )}
+              </div>
+
+              {provider !== 'mock' && (
+                <button
+                  type="button"
+                  disabled={loadingModels}
+                  onClick={() => void fetchLiveModels(provider)}
+                  className="inline-flex items-center gap-1 text-[11px] font-semibold text-indigo-600 dark:text-indigo-400 hover:underline disabled:opacity-50"
+                >
+                  <RefreshCw className={`w-3 h-3 ${loadingModels ? 'animate-spin' : ''}`} />
+                  <span>{loadingModels ? 'Aggiornamento...' : 'Aggiorna modelli'}</span>
+                </button>
+              )}
+            </div>
+
+            {modelsNotice && (
+              <div className="p-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-[11px] text-amber-800 dark:text-amber-300">
+                {modelsNotice}
+              </div>
+            )}
+
+            <div className="space-y-1.5 max-h-56 overflow-y-auto pr-0.5">
               {currentModels.map((m) => (
                 <div
                   key={m.id}
@@ -244,13 +340,13 @@ export function AiConfigModal({
                       : 'border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800/50 text-slate-700 dark:text-slate-300'
                   }`}
                 >
-                  <div className="flex items-center justify-between">
-                    <span className="font-semibold text-xs">{m.name}</span>
-                    <span className="text-[10px] text-slate-400 font-mono">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-semibold text-xs truncate">{m.name}</span>
+                    <span className="text-[10px] text-slate-400 font-mono shrink-0">
                       Finestra: {(m.contextWindow / 1000).toFixed(0)}k tok
                     </span>
                   </div>
-                  <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">
                     {m.description}
                   </div>
                 </div>
@@ -438,25 +534,25 @@ export function AiConfigModal({
                     </p>
                   </div>
 
-                  {provider === 'anthropic' && (
+                  {currentModels.length > 0 && (
                     <div className="space-y-1.5">
                       <span className="text-[11px] font-medium text-slate-500">
-                        Modelli Anthropic predefiniti (clicca per impostare rapidamente):
+                        Imposta rapidamente un ID API rilevato:
                       </span>
-                      <div className="grid grid-cols-2 gap-1.5">
-                        {anthropicPresets.map((preset) => (
+                      <div className="grid grid-cols-2 gap-1.5 max-h-36 overflow-y-auto">
+                        {currentModels.slice(0, 8).map((preset) => (
                           <button
                             key={preset.id}
                             type="button"
-                            onClick={() => onChangeCustomApiModel(preset.id)}
+                            onClick={() => onChangeCustomApiModel(preset.apiModelId)}
                             className={`p-2 text-left rounded-lg border transition-all text-[11px] ${
-                              (customApiModel || selectedModelMeta?.apiModelId) === preset.id
+                              (customApiModel || selectedModelMeta?.apiModelId) === preset.apiModelId
                                 ? 'border-indigo-500 bg-indigo-50/50 dark:bg-indigo-950/30 text-indigo-950 dark:text-indigo-200 font-bold'
                                 : 'border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-300'
                             }`}
                           >
-                            <div className="font-mono text-[10px] truncate">{preset.id}</div>
-                            <div className="text-[9px] text-slate-400">{preset.desc}</div>
+                            <div className="font-mono text-[10px] truncate">{preset.apiModelId}</div>
+                            <div className="text-[9px] text-slate-400 truncate">{preset.name}</div>
                           </button>
                         ))}
                       </div>
