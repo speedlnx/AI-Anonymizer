@@ -124,9 +124,11 @@ function AdminPanelContent() {
   const [ldapBindPassword, setLdapBindPassword] = useState('');
   const [ldapTestUsername, setLdapTestUsername] = useState('');
   const [ldapTestPassword, setLdapTestPassword] = useState('');
-  const [ldapTestResult, setLdapTestResult] = useState<{ ok: boolean; message: string } | null>(
-    null
-  );
+  const [ldapTestResult, setLdapTestResult] = useState<{
+    ok: boolean;
+    message: string;
+    details?: string;
+  } | null>(null);
   const [testingLdap, setTestingLdap] = useState(false);
 
   const notify = (msg: string) => {
@@ -500,7 +502,11 @@ function AdminPanelContent() {
         }),
       });
       const data = await res.json();
-      setLdapTestResult({ ok: Boolean(data.ok), message: data.message || 'Esito sconosciuto.' });
+      setLdapTestResult({
+        ok: Boolean(data.ok),
+        message: data.message || 'Esito sconosciuto.',
+        details: typeof data.details === 'string' ? data.details : undefined,
+      });
     } catch {
       setLdapTestResult({ ok: false, message: 'Errore di rete durante il test LDAP.' });
     } finally {
@@ -1783,13 +1789,27 @@ function AdminPanelContent() {
 
                 {ldapTestResult && (
                   <div
-                    className={`p-3 rounded-xl border text-xs ${
+                    className={`p-3 rounded-xl border text-xs space-y-1.5 ${
                       ldapTestResult.ok
                         ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-200'
                         : 'bg-red-50 dark:bg-red-950/40 border-red-200 dark:border-red-800 text-red-800 dark:text-red-200'
                     }`}
                   >
-                    {ldapTestResult.message}
+                    <div className="font-semibold">{ldapTestResult.message}</div>
+                    {ldapTestResult.details && (
+                      <div
+                        className={`pt-1.5 border-t text-[11px] leading-relaxed ${
+                          ldapTestResult.ok
+                            ? 'border-emerald-200/70 dark:border-emerald-800/60 text-emerald-700 dark:text-emerald-300'
+                            : 'border-red-200/70 dark:border-red-800/60 text-red-700 dark:text-red-300'
+                        }`}
+                      >
+                        <span className="font-bold">
+                          {ldapTestResult.ok ? 'Nota:' : 'Suggerimento diagnostico:'}
+                        </span>{' '}
+                        {ldapTestResult.details}
+                      </div>
+                    )}
                   </div>
                 )}
               </div>

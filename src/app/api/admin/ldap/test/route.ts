@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { requireAdmin } from '@/lib/server/auth';
-import { authenticateLdapUser, testLdapConnection } from '@/lib/server/ldap';
+import { authenticateLdapUser, diagnoseLdapError, testLdapConnection } from '@/lib/server/ldap';
 import { DEFAULT_LDAP_FILTER, getGlobalSettingsRaw, LdapConfig } from '@/lib/server/store';
 
 export async function POST(req: NextRequest) {
@@ -59,18 +59,32 @@ export async function POST(req: NextRequest) {
         );
       }
 
-      const profile = await authenticateLdapUser(
-        testUsername,
-        testPassword,
-        effectiveConfig,
-        overrideBindPassword
-      );
+      try {
+        const profile = await authenticateLdapUser(
+          testUsername,
+          testPassword,
+          effectiveConfig,
+          overrideBindPassword
+        );
 
-      return NextResponse.json({
-        ok: true,
-        message: `Autenticazione riuscita per "${profile.displayName}" (${profile.username})! Ruolo assegnato: ${profile.role.toUpperCase()}.`,
-        profile,
-      });
+        return NextResponse.json({
+          ok: true,
+          message: `Autenticazione riuscita per "${profile.displayName}" (${profile.username})! Ruolo assegnato: ${profile.role.toUpperCase()}.`,
+          profile,
+        });
+      } catch (userErr: unknown) {
+        const errWithHint = userErr as Error & { diagnosticHint?: string; rawMessage?: string };
+        const diag = diagnoseLdapError(userErr, effectiveConfig);
+        const rawSuffix = errWithHint.rawMessage ? ` (${errWithHint.rawMessage})` : '';
+        return NextResponse.json(
+          {
+            ok: false,
+            message: `${errWithHint.message || 'Test utente LDAP fallito.'}${rawSuffix}`,
+            details: errWithHint.diagnosticHint || diag.hint,
+          },
+          { status: 400 }
+        );
+      }
     }
 
     const result = await testLdapConnection(effectiveConfig, overrideBindPassword);
