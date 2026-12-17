@@ -250,7 +250,10 @@ export async function POST(req: NextRequest) {
         //    reducing latency and granting up to 90% discount on cached input tokens!
         const bodyPayload: Record<string, unknown> = {
           model: modelName,
-          max_tokens: meta.maxOutputTokens || 4096,
+          max_tokens: meta.maxOutputTokens || 16384,
+          output_config: {
+            effort: 'medium',
+          },
           system: [
             {
               type: 'text',
