@@ -240,14 +240,14 @@ function writeDbSync(db: DatabaseSchema): void {
 
 function readDbSync(): DatabaseSchema {
   const dbPath = getDbPath();
-  if (!fs.existsSync(dbPath)) {
+  if (!fs.existsSync(/*turbopackIgnore: true*/ dbPath)) {
     const initial = createInitialDb();
     writeDbSync(initial);
     return initial;
   }
 
   try {
-    const raw = fs.readFileSync(dbPath, 'utf8');
+    const raw = fs.readFileSync(/*turbopackIgnore: true*/ dbPath, 'utf8');
     const parsed = JSON.parse(raw) as Partial<DatabaseSchema>;
     const defaults = createDefaultSettings();
 
