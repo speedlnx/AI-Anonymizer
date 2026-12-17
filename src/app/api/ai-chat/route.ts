@@ -397,16 +397,18 @@ export async function POST(req: NextRequest) {
       const effectiveSystem =
         systemPrompt && systemPrompt.trim() ? systemPrompt.trim() : defaultSystemInstruction;
 
+      type TuningMode = 'disabled' | 'between_tools' | 'effort_only' | 'none';
+
       const callAnthropic = async (
         modelName: string,
         useStream: boolean,
-        includeTuning = true
+        tuningMode: TuningMode = 'disabled'
       ) => {
         // PROMPT CACHING & CLAUDE 5.x LATENCY RULES:
         // 1. temperature is deprecated on Claude 5.x and MUST be omitted
         // 2. cache_control: { type: 'ephemeral' } enables prompt caching (up to 90% input cost discount)
-        // 3. thinking: { type: 'between_tools' } + output_config: { effort: 'low' } disables up-front
-        //    thinking latency on Claude 5.5 so responses start immediately!
+        // 3. Haiku 5.5 supports thinking: { type: 'disabled' }; Sonnet 5.5 uses { type: 'between_tools' }
+        //    with output_config: { effort: 'low' } to eliminate up-front thinking latency.
         const bodyPayload: Record<string, unknown> = {
           model: modelName,
           max_tokens: meta.maxOutputTokens || 32768,
@@ -432,8 +434,13 @@ export async function POST(req: NextRequest) {
           ],
         };
 
-        if (includeTuning) {
+        if (tuningMode === 'disabled') {
+          bodyPayload.thinking = { type: 'disabled' };
+          bodyPayload.output_config = { effort: 'low' };
+        } else if (tuningMode === 'between_tools') {
           bodyPayload.thinking = { type: 'between_tools' };
+          bodyPayload.output_config = { effort: 'low' };
+        } else if (tuningMode === 'effort_only') {
           bodyPayload.output_config = { effort: 'low' };
         }
 
@@ -446,6 +453,33 @@ export async function POST(req: NextRequest) {
           },
           body: JSON.stringify(bodyPayload),
         });
+      };
+
+      const callAnthropicWithTuning = async (modelName: string, useStream: boolean) => {
+        const lower = modelName.toLowerCase();
+        const sequence: TuningMode[] = lower.includes('sonnet-5-5')
+          ? ['between_tools', 'effort_only', 'none']
+          : ['disabled', 'between_tools', 'effort_only', 'none'];
+
+        let res = await callAnthropic(modelName, useStream, sequence[0]);
+        for (let i = 1; i < sequence.length; i++) {
+          if (res.ok || res.status !== 400) break;
+          const { json: errPeek } = await safeParseResponse(res.clone());
+          const msg = (
+            (errPeek?.error as { message?: string } | undefined)?.message || ''
+          ).toLowerCase();
+          if (
+            msg.includes('thinking') ||
+            msg.includes('output_config') ||
+            msg.includes('between_tools') ||
+            msg.includes('effort')
+          ) {
+            res = await callAnthropic(modelName, useStream, sequence[i]);
+          } else {
+            break;
+          }
+        }
+        return res;
       };
 
       // --- STREAMING PATH (Returns immediately with X-Accel-Buffering: no + heartbeats to prevent OpenResty/Nginx 504) ---
@@ -468,22 +502,8 @@ export async function POST(req: NextRequest) {
             const heartbeat = setInterval(() => sendLine({ type: 'ping' }), 3000);
 
             try {
-              let response = await callAnthropic(targetModel, true, true);
+              let response = await callAnthropicWithTuning(targetModel, true);
               const attemptedModels = [targetModel];
-
-              if (!response.ok && response.status === 400) {
-                const { json: errPeek } = await safeParseResponse(response.clone());
-                const msg = (
-                  (errPeek?.error as { message?: string } | undefined)?.message || ''
-                ).toLowerCase();
-                if (
-                  msg.includes('thinking') ||
-                  msg.includes('output_config') ||
-                  msg.includes('between_tools')
-                ) {
-                  response = await callAnthropic(targetModel, true, false);
-                }
-              }
 
               if (!response.ok) {
                 const { json: errorPeek } = await safeParseResponse(response.clone());
@@ -504,7 +524,7 @@ export async function POST(req: NextRequest) {
                   for (const fallback of fallbackCandidates) {
                     if (!attemptedModels.includes(fallback)) {
                       attemptedModels.push(fallback);
-                      const retryRes = await callAnthropic(fallback, true, true);
+                      const retryRes = await callAnthropicWithTuning(fallback, true);
                       if (retryRes.ok) {
                         response = retryRes;
                         targetModel = fallback;
@@ -719,17 +739,8 @@ export async function POST(req: NextRequest) {
         });
       }
 
-      let response = await callAnthropic(targetModel, false, true);
+      let response = await callAnthropicWithTuning(targetModel, false);
       const attemptedModels = [targetModel];
-
-      // If a model rejects thinking/output_config tuning params, retry cleanly without them
-      if (!response.ok && response.status === 400) {
-        const { json: errPeek } = await safeParseResponse(response.clone());
-        const msg = ((errPeek?.error as { message?: string } | undefined)?.message || '').toLowerCase();
-        if (msg.includes('thinking') || msg.includes('output_config') || msg.includes('between_tools')) {
-          response = await callAnthropic(targetModel, false, false);
-        }
-      }
 
       // If Anthropic returns model not found, automatically try official 5.x fallbacks
       if (!response.ok) {
@@ -753,7 +764,7 @@ export async function POST(req: NextRequest) {
                 `Anthropic model "${targetModel}" returned ${errObj.type || response.status}, retrying with fallback "${fallback}"...`
               );
               attemptedModels.push(fallback);
-              const retryRes = await callAnthropic(fallback, false, true);
+              const retryRes = await callAnthropicWithTuning(fallback, false);
               if (retryRes.ok) {
                 response = retryRes;
                 targetModel = fallback;
