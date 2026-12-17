@@ -98,6 +98,7 @@ export default function Home() {
 
   // Track if text is currently being edited to avoid loop feedback
   const isInternalUpdate = useRef(false);
+  const responseSectionRef = useRef<HTMLDivElement | null>(null);
 
   const effectiveExcludedCategories = userExcludedCategories;
 
@@ -524,8 +525,25 @@ export default function Home() {
         return;
       }
 
-      const receivedContent = data.content || '';
+      const receivedContent = typeof data.content === 'string' ? data.content : '';
+      if (!receivedContent.trim()) {
+        setErrorMessage('Il provider AI ha restituito una risposta vuota (nessun testo da visualizzare).');
+        setDebugInfo(
+          data.debug || {
+            provider: aiProvider,
+            model: aiModel,
+            latencyMs: latency,
+            rawResponse: data,
+          }
+        );
+        return;
+      }
+
       setRawAiResponse(receivedContent);
+
+      setTimeout(() => {
+        responseSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      }, 80);
 
       // --- AUTOMATIC RESTITUTION (BIDIRECTIONAL DE-ANONYMIZATION) ---
       const restored = AnonymizerEngine.deanonymize(receivedContent, mappings);
@@ -809,18 +827,20 @@ export default function Home() {
         />
 
         {/* AI RESPONSE SECTION WITH AUTOMATIC RESTITUTION */}
-        {rawAiResponse && (
-          <AiResponseViewer
-            rawResponse={rawAiResponse}
-            deanonymizedResult={deanonymizedResult}
-            model={getModelMeta(aiModel).name}
-            onClear={() => {
-              setRawAiResponse('');
-              setDeanonymizedResult(null);
-            }}
-            latencyMs={aiLatencyMs}
-          />
-        )}
+        <div ref={responseSectionRef}>
+          {rawAiResponse && (
+            <AiResponseViewer
+              rawResponse={rawAiResponse}
+              deanonymizedResult={deanonymizedResult}
+              model={getModelMeta(aiModel).name}
+              onClear={() => {
+                setRawAiResponse('');
+                setDeanonymizedResult(null);
+              }}
+              latencyMs={aiLatencyMs}
+            />
+          )}
+        </div>
 
         {/* BIDIRECTIONAL MAPPINGS REGISTRY & INSPECTOR */}
         <EntityInspector

@@ -353,11 +353,43 @@ export async function POST(req: NextRequest) {
       }
 
       const data = await response.json();
-      const content =
-        data.content
-          ?.filter((c: { type: string }) => c.type === 'text')
-          .map((c: { text: string }) => c.text)
-          .join('\n') || '';
+      const contentBlocks = Array.isArray(data.content)
+        ? (data.content as Array<{ type?: string; text?: string; thinking?: string }>)
+        : [];
+      const textContent = contentBlocks
+        .filter((c) => c.type === 'text' && typeof c.text === 'string')
+        .map((c) => c.text as string)
+        .join('\n')
+        .trim();
+
+      if (!textContent) {
+        const blockTypes = contentBlocks.map((c) => c.type || 'unknown');
+        const stopReason = data.stop_reason || 'unknown';
+        const hasThinkingOnly = blockTypes.includes('thinking') && !blockTypes.includes('text');
+        const hint =
+          stopReason === 'max_tokens' && hasThinkingOnly
+            ? 'Il modello ha consumato tutto il budget di output (max_tokens) nella fase di ragionamento (thinking) senza produrre testo finale. Prova un modello diverso (es. Claude Haiku 5.5 / Sonnet 5.5) oppure un prompt più sintetico.'
+            : `Anthropic ha restituito HTTP 200 ma nessun blocco testuale utilizzabile (stop_reason: ${stopReason}, blocchi: ${blockTypes.join(', ') || 'nessuno'}).`;
+
+        return NextResponse.json(
+          {
+            error: 'Claude ha restituito una risposta vuota (nessun testo visibile).',
+            debug: {
+              provider: 'anthropic',
+              modelRequested: model,
+              apiModelUsed: data.model || targetModel,
+              stopReason,
+              contentBlockTypes: blockTypes,
+              usage: data.usage,
+              rawResponse: data,
+              hint,
+            },
+          },
+          { status: 502 }
+        );
+      }
+
+      const content = textContent;
 
       const inputTokens = data.usage?.input_tokens ?? 0;
       const outputTokens = data.usage?.output_tokens ?? 0;
