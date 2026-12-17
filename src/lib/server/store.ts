@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { EntityType } from '../anonymizer/types';
+import { CustomRule, EntityType } from '../anonymizer/types';
 import { isValidEntityType } from '../anonymizer/categories';
 import {
   decryptSecret,
@@ -31,6 +31,8 @@ export interface UserRecord {
   };
   preferredProvider?: AiProviderId;
   preferredModel?: string;
+  excludedCategories?: EntityType[];
+  customRules?: CustomRule[];
   createdAt: number;
   lastLoginAt?: number;
 }
@@ -51,6 +53,8 @@ export interface PublicUser {
   personalAnthropicPreview: string;
   preferredProvider?: AiProviderId;
   preferredModel?: string;
+  excludedCategories: EntityType[];
+  customRules: CustomRule[];
   createdAt: number;
   lastLoginAt?: number;
 }
@@ -208,6 +212,8 @@ function createInitialDb(): DatabaseSchema {
     active: true,
     historyEnabled: false,
     apiKeys: {},
+    excludedCategories: [],
+    customRules: [],
     createdAt: Date.now(),
   };
 
@@ -238,6 +244,37 @@ function writeDbSync(db: DatabaseSchema): void {
   fs.renameSync(tmpPath, dbPath);
 }
 
+function sanitizeCustomRules(raw: unknown): CustomRule[] {
+  if (!Array.isArray(raw)) return [];
+  const out: CustomRule[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const r = item as Record<string, unknown>;
+    const text = typeof r.text === 'string' ? r.text.trim() : '';
+    if (!text) continue;
+    const id =
+      typeof r.id === 'string' && r.id.trim()
+        ? r.id.trim()
+        : `custom_${crypto.randomUUID()}`;
+    const isRegex = Boolean(r.isRegex);
+    const caseSensitive = Boolean(r.caseSensitive);
+    const categoryLabel =
+      typeof r.categoryLabel === 'string' && r.categoryLabel.trim()
+        ? r.categoryLabel.trim()
+        : 'Personalizzato';
+
+    const dup = out.some((existing) => {
+      if (existing.isRegex !== isRegex) return false;
+      if (caseSensitive || existing.caseSensitive) return existing.text === text;
+      return existing.text.toLowerCase() === text.toLowerCase();
+    });
+    if (!dup) {
+      out.push({ id, text, isRegex, caseSensitive, categoryLabel });
+    }
+  }
+  return out;
+}
+
 function readDbSync(): DatabaseSchema {
   const dbPath = getDbPath();
   if (!fs.existsSync(/*turbopackIgnore: true*/ dbPath)) {
@@ -251,9 +288,16 @@ function readDbSync(): DatabaseSchema {
     const parsed = JSON.parse(raw) as Partial<DatabaseSchema>;
     const defaults = createDefaultSettings();
 
+    const rawUsers = Array.isArray(parsed.users) ? parsed.users : [];
     const db: DatabaseSchema = {
       version: typeof parsed.version === 'number' ? parsed.version : 1,
-      users: Array.isArray(parsed.users) ? parsed.users : [],
+      users: rawUsers.map((u) => ({
+        ...u,
+        excludedCategories: Array.isArray(u.excludedCategories)
+          ? Array.from(new Set(u.excludedCategories)).filter((t) => isValidEntityType(t))
+          : [],
+        customRules: sanitizeCustomRules(u.customRules),
+      })),
       sessions: Array.isArray(parsed.sessions) ? parsed.sessions : [],
       settings: {
         excludedCategories: Array.isArray(parsed.settings?.excludedCategories)
@@ -309,6 +353,8 @@ export function toPublicUser(user: UserRecord): PublicUser {
     personalAnthropicPreview: maskApiKey(anthropicDec),
     preferredProvider: user.preferredProvider,
     preferredModel: user.preferredModel,
+    excludedCategories: Array.isArray(user.excludedCategories) ? user.excludedCategories : [],
+    customRules: Array.isArray(user.customRules) ? user.customRules : [],
     createdAt: user.createdAt,
     lastLoginAt: user.lastLoginAt,
   };
@@ -497,6 +543,8 @@ export async function createUser(input: CreateUserInput): Promise<PublicUser> {
       active: input.active !== undefined ? Boolean(input.active) : true,
       historyEnabled: Boolean(input.historyEnabled),
       apiKeys: {},
+      excludedCategories: [],
+      customRules: [],
       createdAt: Date.now(),
     };
 
@@ -516,6 +564,8 @@ export interface UpdateUserInput {
   mustChangePassword?: boolean;
   preferredProvider?: AiProviderId;
   preferredModel?: string;
+  excludedCategories?: EntityType[];
+  customRules?: CustomRule[];
   lastLoginAt?: number;
 }
 
@@ -549,6 +599,14 @@ export async function updateUser(userId: string, input: UpdateUserInput): Promis
     if (input.mustChangePassword !== undefined) target.mustChangePassword = input.mustChangePassword;
     if (input.preferredProvider !== undefined) target.preferredProvider = input.preferredProvider;
     if (input.preferredModel !== undefined) target.preferredModel = input.preferredModel;
+    if (input.excludedCategories !== undefined) {
+      target.excludedCategories = Array.from(new Set(input.excludedCategories)).filter((t) =>
+        isValidEntityType(t)
+      );
+    }
+    if (input.customRules !== undefined) {
+      target.customRules = sanitizeCustomRules(input.customRules);
+    }
     if (input.lastLoginAt !== undefined) target.lastLoginAt = input.lastLoginAt;
 
     if (input.password !== undefined && input.password.length > 0) {
@@ -672,6 +730,8 @@ export async function upsertLdapUser(profile: {
       active: true,
       historyEnabled: false,
       apiKeys: {},
+      excludedCategories: [],
+      customRules: [],
       createdAt: Date.now(),
       lastLoginAt: Date.now(),
     };

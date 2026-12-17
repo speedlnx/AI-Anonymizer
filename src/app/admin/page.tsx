@@ -10,7 +10,6 @@ import {
   Key,
   History,
   Users,
-  Filter,
   Globe,
   Building2,
   LogOut,
@@ -37,8 +36,6 @@ import {
   PublicSettings,
   PublicUser,
 } from '@/lib/client-types';
-import { ENTITY_CATEGORIES } from '@/lib/anonymizer/categories';
-import { EntityType } from '@/lib/anonymizer/types';
 import { renderMarkdownToHtml } from '@/lib/markdown';
 
 type TabId =
@@ -46,7 +43,6 @@ type TabId =
   | 'keys'
   | 'history'
   | 'users'
-  | 'categories'
   | 'global-keys'
   | 'ldap';
 
@@ -102,9 +98,6 @@ function AdminPanelContent() {
   const [showGlobalKeys, setShowGlobalKeys] = useState(false);
   const [allowUserApiKeys, setAllowUserApiKeys] = useState(true);
   const [allowUserHistory, setAllowUserHistory] = useState(true);
-
-  // Admin: Excluded Categories
-  const [excludedCategories, setExcludedCategories] = useState<EntityType[]>([]);
 
   // Admin: LDAP Config
   const [ldapForm, setLdapForm] = useState<AdminLdapView>({
@@ -176,7 +169,6 @@ function AdminPanelContent() {
           const sData = await settingsRes.json();
           const adm: AdminSettingsView = sData.settings;
           setAdminSettings(adm);
-          setExcludedCategories(adm.excludedCategories || []);
           setAllowUserApiKeys(adm.allowUserApiKeys);
           setAllowUserHistory(adm.allowUserHistory);
           setLdapForm(adm.ldap);
@@ -427,7 +419,6 @@ function AdminPanelContent() {
       const adm: AdminSettingsView = data.settings;
       setAdminSettings(adm);
       setPublicSettings(adm);
-      setExcludedCategories(adm.excludedCategories || []);
       setAllowUserApiKeys(adm.allowUserApiKeys);
       setAllowUserHistory(adm.allowUserHistory);
       setLdapForm(adm.ldap);
@@ -435,13 +426,6 @@ function AdminPanelContent() {
     } catch {
       notifyError('Errore di rete.');
     }
-  };
-
-  const handleToggleGlobalCategory = (type: EntityType) => {
-    const next = excludedCategories.includes(type)
-      ? excludedCategories.filter((c) => c !== type)
-      : [...excludedCategories, type];
-    setExcludedCategories(next);
   };
 
   const handleSaveGlobalKeysAndPolicies = async (e: React.FormEvent) => {
@@ -536,12 +520,6 @@ function AdminPanelContent() {
     { id: 'keys', label: 'Chiavi AI Account', icon: <Key className="w-4 h-4" /> },
     { id: 'history', label: 'Cronologia', icon: <History className="w-4 h-4" /> },
     { id: 'users', label: 'Gestione Utenti', icon: <Users className="w-4 h-4" />, adminOnly: true },
-    {
-      id: 'categories',
-      label: 'Categorie Globali',
-      icon: <Filter className="w-4 h-4" />,
-      adminOnly: true,
-    },
     {
       id: 'global-keys',
       label: 'Chiavi AI Globali',
@@ -1368,86 +1346,6 @@ function AdminPanelContent() {
                   </button>
                 </div>
               )}
-            </div>
-          </div>
-        )}
-
-        {/* TAB: ADMIN GLOBAL CATEGORIES */}
-        {activeTab === 'categories' && isAdmin && (
-          <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-5 space-y-4 shadow-xs">
-            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 dark:border-slate-800 pb-3">
-              <div>
-                <h2 className="text-sm font-bold">
-                  Esclusione Globale Categorie di Etichette ({excludedCategories.length} escluse)
-                </h2>
-                <p className="text-xs text-slate-500">
-                  Disattiva una categoria (es. <em>Numero Telefonico</em>, <em>Carta di Credito</em>
-                  ) per escluderla dal rilevamento e dall’anonimizzazione per tutti gli utenti.
-                </p>
-              </div>
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => setExcludedCategories([])}
-                  className="px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold hover:bg-slate-50 dark:hover:bg-slate-800"
-                >
-                  Attiva Tutte
-                </button>
-                <button
-                  type="button"
-                  onClick={() =>
-                    saveAdminSettings(
-                      { excludedCategories },
-                      'Esclusioni globali di categoria salvate e applicate.'
-                    )
-                  }
-                  className="px-4 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold"
-                >
-                  Salva Regole Globali
-                </button>
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-              {ENTITY_CATEGORIES.map((cat) => {
-                const active = !excludedCategories.includes(cat.type);
-                return (
-                  <button
-                    key={cat.type}
-                    type="button"
-                    onClick={() => handleToggleGlobalCategory(cat.type)}
-                    className={`text-left p-3.5 rounded-2xl border transition-all flex items-start justify-between gap-3 ${
-                      active
-                        ? 'border-emerald-200 dark:border-emerald-900 bg-emerald-50/30 dark:bg-emerald-950/15'
-                        : 'border-amber-300 dark:border-amber-800 bg-amber-50/50 dark:bg-amber-950/25'
-                    }`}
-                  >
-                    <div className="min-w-0">
-                      <div className="text-xs font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
-                        <span>{cat.label}</span>
-                        {!active && (
-                          <span className="px-1.5 py-0.5 rounded bg-amber-200 dark:bg-amber-900 text-amber-900 dark:text-amber-200 text-[9px] uppercase">
-                            Esclusa
-                          </span>
-                        )}
-                      </div>
-                      <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-                        {cat.description}
-                      </p>
-                      <code className="text-[10px] text-slate-400 font-mono mt-1 block truncate">
-                        {cat.example}
-                      </code>
-                    </div>
-                    <div
-                      className={`shrink-0 mt-0.5 w-9 h-5 rounded-full p-0.5 flex items-center transition-colors ${
-                        active ? 'bg-emerald-500 justify-end' : 'bg-slate-300 dark:bg-slate-700 justify-start'
-                      }`}
-                    >
-                      <span className="w-4 h-4 rounded-full bg-white shadow-xs" />
-                    </div>
-                  </button>
-                );
-              })}
             </div>
           </div>
         )}

@@ -30,6 +30,12 @@ export async function PATCH(req: NextRequest) {
     if (typeof body.preferredModel === 'string') {
       updates.preferredModel = body.preferredModel;
     }
+    if (Array.isArray(body.excludedCategories)) {
+      updates.excludedCategories = body.excludedCategories;
+    }
+    if (Array.isArray(body.customRules)) {
+      updates.customRules = body.customRules;
+    }
 
     if (typeof body.historyEnabled === 'boolean') {
       if (body.historyEnabled && !settings.allowUserHistory && user.role !== 'admin') {

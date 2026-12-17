@@ -44,7 +44,7 @@ export default function Home() {
   const [authLoading, setAuthLoading] = useState(true);
   const [currentUser, setCurrentUser] = useState<PublicUser | null>(null);
   const [publicSettings, setPublicSettings] = useState<PublicSettings | null>(null);
-  const [localExcludedCategories, setLocalExcludedCategories] = useState<EntityType[]>([]);
+  const [userExcludedCategories, setUserExcludedCategories] = useState<EntityType[]>([]);
 
   // State for prompt texts
   const [originalText, setOriginalText] = useState('');
@@ -99,10 +99,7 @@ export default function Home() {
   // Track if text is currently being edited to avoid loop feedback
   const isInternalUpdate = useRef(false);
 
-  const effectiveExcludedCategories = useMemo(() => {
-    const globalList = publicSettings?.excludedCategories || [];
-    return Array.from(new Set<EntityType>([...globalList, ...localExcludedCategories]));
-  }, [publicSettings, localExcludedCategories]);
+  const effectiveExcludedCategories = userExcludedCategories;
 
   const fetchSessionAndSettings = useCallback(async () => {
     try {
@@ -115,6 +112,12 @@ export default function Home() {
         const data = await res.json();
         setCurrentUser(data.user);
         setPublicSettings(data.settings);
+        setUserExcludedCategories(
+          Array.isArray(data.user?.excludedCategories) ? data.user.excludedCategories : []
+        );
+        setCustomRules(
+          Array.isArray(data.user?.customRules) ? data.user.customRules : []
+        );
       }
     } catch (err) {
       console.warn('Could not load session', err);
@@ -131,9 +134,9 @@ export default function Home() {
       const savedModel = localStorage.getItem('anonymizer_ai_model');
       const savedCustomApiModel = localStorage.getItem('anonymizer_custom_api_model');
       const savedApiKeySource = localStorage.getItem('anonymizer_api_key_source');
-      const savedCustomRules = localStorage.getItem('anonymizer_custom_rules');
-      // Remove legacy plaintext API key from localStorage for server-side security
+      // Remove legacy plaintext API key & shared custom rules from localStorage (now per-user on server)
       localStorage.removeItem('anonymizer_ai_key');
+      localStorage.removeItem('anonymizer_custom_rules');
 
       const targetProvider: 'openai' | 'anthropic' | 'mock' =
         savedProvider && ['openai', 'anthropic', 'mock'].includes(savedProvider)
@@ -156,15 +159,12 @@ export default function Home() {
       ) {
         setApiKeySource(savedApiKeySource as ApiKeySourcePref);
       }
-      if (savedCustomRules) {
-        setCustomRules(JSON.parse(savedCustomRules));
-      }
     } catch (e) {
       console.warn('Could not read from localStorage', e);
     }
   }, [fetchSessionAndSettings]);
 
-  // Save non-secret preferences when changed
+  // Save non-secret UI preferences when changed
   useEffect(() => {
     try {
       localStorage.setItem('anonymizer_ai_provider', aiProvider);
@@ -172,11 +172,10 @@ export default function Home() {
       localStorage.setItem('anonymizer_api_key_source', apiKeySource);
       if (customApiModel) localStorage.setItem('anonymizer_custom_api_model', customApiModel);
       else localStorage.removeItem('anonymizer_custom_api_model');
-      localStorage.setItem('anonymizer_custom_rules', JSON.stringify(customRules));
     } catch (e) {
       console.warn('Could not write to localStorage', e);
     }
-  }, [aiProvider, aiModel, apiKeySource, customApiModel, customRules]);
+  }, [aiProvider, aiModel, apiKeySource, customApiModel]);
 
   // Keep tokenStats updated with current model metadata
   useEffect(() => {
@@ -310,19 +309,37 @@ export default function Home() {
     }, 50);
   };
 
-  // Save global category exclusions (Admin)
-  const handleSaveGlobalExclusions = async (nextExcluded: EntityType[]) => {
-    const res = await fetch('/api/admin/settings', {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ excludedCategories: nextExcluded }),
-    });
-    const data = await res.json();
-    if (!res.ok) {
-      setErrorMessage(data.error || 'Impossibile salvare le esclusioni globali.');
-      return;
+  // Persist per-user exclusions & custom rules to server account
+  const persistAccountPreferences = async (updates: {
+    excludedCategories?: EntityType[];
+    customRules?: CustomRule[];
+  }) => {
+    try {
+      const res = await fetch('/api/account', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(updates),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setErrorMessage(data.error || 'Impossibile salvare le preferenze utente.');
+        return;
+      }
+      if (data.user) {
+        setCurrentUser(data.user);
+      }
+    } catch {
+      setErrorMessage('Errore di rete durante il salvataggio delle preferenze utente.');
     }
-    setPublicSettings(data.settings);
+  };
+
+  // Save per-user category exclusions
+  const handleSaveUserExclusions = async (nextExcluded: EntityType[]) => {
+    setUserExcludedCategories(nextExcluded);
+    if (originalText.trim()) {
+      handlePerformAnonymization(originalText, customRules, nextExcluded);
+    }
+    await persistAccountPreferences({ excludedCategories: nextExcluded });
   };
 
   const handleLogout = async () => {
@@ -330,7 +347,7 @@ export default function Home() {
     router.replace('/login');
   };
 
-  // Add custom rule (with duplicate protection)
+  // Add custom rule (with duplicate protection + per-user persistence)
   const handleAddCustomRule = (newRule: Omit<CustomRule, 'id'>) => {
     const isDuplicate = customRules.some((r) => {
       if (r.isRegex !== newRule.isRegex) return false;
@@ -346,13 +363,15 @@ export default function Home() {
     const updatedRules = [...customRules, rule];
     setCustomRules(updatedRules);
     handlePerformAnonymization(originalText, updatedRules);
+    void persistAccountPreferences({ customRules: updatedRules });
   };
 
-  // Remove custom rule
+  // Remove custom rule (per-user persistence)
   const handleRemoveCustomRule = (id: string) => {
     const updatedRules = customRules.filter((r) => r.id !== id);
     setCustomRules(updatedRules);
     handlePerformAnonymization(originalText, updatedRules);
+    void persistAccountPreferences({ customRules: updatedRules });
   };
 
   // Sample prompt selection
@@ -361,6 +380,7 @@ export default function Home() {
 
     // Merge custom rules if any
     let updatedRules = [...customRules];
+    let rulesChanged = false;
     if (sample.customRules) {
       for (const cr of sample.customRules) {
         if (!updatedRules.some((r) => r.text.toLowerCase() === cr.text.toLowerCase())) {
@@ -371,9 +391,13 @@ export default function Home() {
             caseSensitive: false,
             categoryLabel: cr.categoryLabel,
           });
+          rulesChanged = true;
         }
       }
-      setCustomRules(updatedRules);
+      if (rulesChanged) {
+        setCustomRules(updatedRules);
+        void persistAccountPreferences({ customRules: updatedRules });
+      }
     }
 
     handlePerformAnonymization(sample.prompt, updatedRules);
@@ -818,11 +842,8 @@ export default function Home() {
       <CategoryFilterModal
         isOpen={isCategoryModalOpen}
         onClose={() => setIsCategoryModalOpen(false)}
-        isAdmin={currentUser?.role === 'admin'}
-        globalExcludedCategories={publicSettings?.excludedCategories || []}
-        localExcludedCategories={localExcludedCategories}
-        onSaveGlobalExclusions={handleSaveGlobalExclusions}
-        onChangeLocalExclusions={setLocalExcludedCategories}
+        excludedCategories={userExcludedCategories}
+        onSaveExcludedCategories={handleSaveUserExclusions}
       />
 
       <AiConfigModal

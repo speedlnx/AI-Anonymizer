@@ -6,7 +6,6 @@ import {
   Filter,
   ShieldAlert,
   ShieldCheck,
-  Lock,
   RotateCcw,
   Check,
 } from 'lucide-react';
@@ -16,72 +15,49 @@ import { ENTITY_CATEGORIES } from '@/lib/anonymizer/categories';
 interface CategoryFilterModalProps {
   isOpen: boolean;
   onClose: () => void;
-  isAdmin: boolean;
-  globalExcludedCategories: EntityType[];
-  localExcludedCategories: EntityType[];
-  onSaveGlobalExclusions: (nextExcluded: EntityType[]) => Promise<void>;
-  onChangeLocalExclusions: (nextExcluded: EntityType[]) => void;
+  excludedCategories: EntityType[];
+  onSaveExcludedCategories: (nextExcluded: EntityType[]) => Promise<void>;
 }
 
 export function CategoryFilterModal({
   isOpen,
   onClose,
-  isAdmin,
-  globalExcludedCategories,
-  localExcludedCategories,
-  onSaveGlobalExclusions,
-  onChangeLocalExclusions,
+  excludedCategories,
+  onSaveExcludedCategories,
 }: CategoryFilterModalProps) {
   const [saving, setSaving] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
 
   if (!isOpen) return null;
 
-  const isGloballyExcluded = (t: EntityType) => globalExcludedCategories.includes(t);
-  const isLocallyExcluded = (t: EntityType) => localExcludedCategories.includes(t);
+  const isExcluded = (t: EntityType) => excludedCategories.includes(t);
 
   const handleToggle = async (type: EntityType) => {
     setFeedback(null);
-    if (isAdmin) {
-      const next = isGloballyExcluded(type)
-        ? globalExcludedCategories.filter((c) => c !== type)
-        : [...globalExcludedCategories, type];
-      setSaving(true);
-      try {
-        await onSaveGlobalExclusions(next);
-        setFeedback('Regola globale aggiornata e applicata a tutti gli utenti.');
-      } finally {
-        setSaving(false);
-      }
-    } else {
-      if (isGloballyExcluded(type)) return;
-      const next = isLocallyExcluded(type)
-        ? localExcludedCategories.filter((c) => c !== type)
-        : [...localExcludedCategories, type];
-      onChangeLocalExclusions(next);
+    const next = isExcluded(type)
+      ? excludedCategories.filter((c) => c !== type)
+      : [...excludedCategories, type];
+    setSaving(true);
+    try {
+      await onSaveExcludedCategories(next);
+      setFeedback('Preferenze di esclusione salvate sul tuo account.');
+    } finally {
+      setSaving(false);
     }
   };
 
   const handleResetAll = async () => {
     setFeedback(null);
-    if (isAdmin) {
-      setSaving(true);
-      try {
-        await onSaveGlobalExclusions([]);
-        onChangeLocalExclusions([]);
-        setFeedback('Tutte le categorie sono ora attive globalmente.');
-      } finally {
-        setSaving(false);
-      }
-    } else {
-      onChangeLocalExclusions([]);
-      setFeedback('Esclusioni locali ripristinate.');
+    setSaving(true);
+    try {
+      await onSaveExcludedCategories([]);
+      setFeedback('Tutte le categorie sono ora attive sul tuo account.');
+    } finally {
+      setSaving(false);
     }
   };
 
-  const totalExcludedCount = isAdmin
-    ? globalExcludedCategories.length
-    : new Set([...globalExcludedCategories, ...localExcludedCategories]).size;
+  const totalExcludedCount = excludedCategories.length;
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs">
@@ -94,12 +70,10 @@ export function CategoryFilterModal({
             </div>
             <div>
               <h3 className="text-base font-bold text-slate-900 dark:text-white">
-                Categorie di Etichette & Esclusioni Globali
+                Categorie di Etichette & Esclusioni Personali
               </h3>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                {isAdmin
-                  ? 'Le esclusioni impostate qui vengono salvate globalmente sul server per tutti gli utenti.'
-                  : 'Visualizza le esclusioni globali di sistema o disattiva temporaneamente categorie per questa sessione.'}
+                Scegli quali categorie escludere dall’anonimizzazione per il tuo account.
               </p>
             </div>
           </div>
@@ -114,13 +88,7 @@ export function CategoryFilterModal({
 
         {/* Info Banner */}
         <div className="px-6 pt-4 space-y-2">
-          <div
-            className={`p-3 rounded-xl border text-xs flex items-start gap-2 ${
-              isAdmin
-                ? 'bg-indigo-50/70 dark:bg-indigo-950/30 border-indigo-200 dark:border-indigo-900 text-indigo-900 dark:text-indigo-200'
-                : 'bg-slate-50 dark:bg-slate-800/50 border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300'
-            }`}
-          >
+          <div className="p-3 rounded-xl border text-xs flex items-start gap-2 bg-slate-50 dark:bg-slate-800/50 border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300">
             <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5 text-amber-500" />
             <div>
               <strong>Attenzione:</strong> escludere una categoria fa sì che quei dati (es.{' '}
@@ -140,36 +108,29 @@ export function CategoryFilterModal({
         {/* Categories Grid */}
         <div className="p-6 overflow-y-auto grid grid-cols-1 sm:grid-cols-2 gap-2.5 flex-1">
           {ENTITY_CATEGORIES.map((cat) => {
-            const globalOff = isGloballyExcluded(cat.type);
-            const localOff = isLocallyExcluded(cat.type);
-            const active = !globalOff && !localOff;
-            const lockedForUser = !isAdmin && globalOff;
+            const excluded = isExcluded(cat.type);
+            const active = !excluded;
 
             return (
               <button
                 key={cat.type}
                 type="button"
-                disabled={saving || lockedForUser}
+                disabled={saving}
                 onClick={() => handleToggle(cat.type)}
-                className={`text-left p-3 rounded-2xl border transition-all flex items-start justify-between gap-3 ${
+                className={`text-left p-3 rounded-2xl border transition-all flex items-start justify-between gap-3 cursor-pointer ${
                   active
                     ? 'border-emerald-200 dark:border-emerald-900/60 bg-emerald-50/30 dark:bg-emerald-950/15 hover:bg-emerald-50/60 dark:hover:bg-emerald-950/30'
                     : 'border-amber-300 dark:border-amber-800 bg-amber-50/50 dark:bg-amber-950/25'
-                } ${lockedForUser ? 'opacity-75 cursor-not-allowed' : 'cursor-pointer'}`}
+                }`}
               >
                 <div className="min-w-0 flex-1">
                   <div className="flex items-center gap-1.5 flex-wrap">
                     <span className="text-xs font-bold text-slate-900 dark:text-white">
                       {cat.label}
                     </span>
-                    {globalOff && (
-                      <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 text-[9px] font-bold uppercase rounded bg-amber-200/80 dark:bg-amber-900 text-amber-900 dark:text-amber-200">
-                        <Lock className="w-2.5 h-2.5" /> Esclusa Globale
-                      </span>
-                    )}
-                    {!globalOff && localOff && (
-                      <span className="px-1.5 py-0.5 text-[9px] font-bold uppercase rounded bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-200">
-                        Esclusa Locale
+                    {excluded && (
+                      <span className="px-1.5 py-0.5 text-[9px] font-bold uppercase rounded bg-amber-200/80 dark:bg-amber-900 text-amber-900 dark:text-amber-200">
+                        Esclusa
                       </span>
                     )}
                   </div>

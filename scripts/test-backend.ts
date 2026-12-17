@@ -86,16 +86,36 @@ async function run() {
     }
     assert(lastAdminBlocked, 'Last active admin cannot be demoted');
 
-    console.log('\n--- BACKEND TEST 3: GLOBAL CATEGORY EXCLUSIONS & API KEYS ---');
+    console.log('\n--- BACKEND TEST 3: PER-USER EXCLUSIONS, CUSTOM RULES & API KEYS ---');
     await updateGlobalSettings({
-      excludedCategories: ['PHONE', 'CREDIT_CARD'],
       globalApiKeys: { openai: 'sk-global-openai-key-9999' },
       allowUserApiKeys: true,
       allowUserHistory: true,
     });
     const pubSettings = getPublicSettings();
-    assert(pubSettings.excludedCategories.includes('PHONE') && pubSettings.excludedCategories.includes('CREDIT_CARD'), 'Global excluded categories persisted');
     assert(pubSettings.hasGlobalOpenai && pubSettings.globalOpenaiPreview.endsWith('9999'), 'Global OpenAI key masked in public settings');
+
+    await updateUser(user1.id, {
+      excludedCategories: ['PHONE', 'CREDIT_CARD'],
+      customRules: [
+        { id: 'r1', text: 'Acme Srl', isRegex: false, caseSensitive: false, categoryLabel: 'Azienda' },
+      ],
+    });
+    const user1Prefs = getUserByUsername('mario.rossi')!;
+    const adminPrefs = getUserByUsername('admin')!;
+    assert(
+      Boolean(
+        user1Prefs.excludedCategories?.includes('PHONE') &&
+          user1Prefs.excludedCategories?.includes('CREDIT_CARD')
+      ),
+      'Per-user excluded categories persisted for user1'
+    );
+    assert((adminPrefs.excludedCategories || []).length === 0, 'Other user does not inherit user1 exclusions');
+    assert(
+      user1Prefs.customRules?.length === 1 && user1Prefs.customRules[0].text === 'Acme Srl',
+      'Per-user custom rules persisted for user1'
+    );
+    assert((adminPrefs.customRules || []).length === 0, 'Other user does not inherit user1 custom rules');
 
     const user1Full = getUserByUsername('mario.rossi')!;
     const resolvedGlobal = resolveEffectiveApiKey(user1Full, 'openai', 'auto');

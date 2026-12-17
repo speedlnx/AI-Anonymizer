@@ -1,4 +1,4 @@
-import { EntityType } from './anonymizer/types';
+import { CustomRule, EntityType } from './anonymizer/types';
 
 export type UserRole = 'admin' | 'user';
 export type AuthSource = 'local' | 'ldap';
@@ -21,6 +21,8 @@ export interface PublicUser {
   personalAnthropicPreview: string;
   preferredProvider?: AiProviderId;
   preferredModel?: string;
+  excludedCategories: EntityType[];
+  customRules: CustomRule[];
   createdAt: number;
   lastLoginAt?: number;
 }
