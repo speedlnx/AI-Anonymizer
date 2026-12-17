@@ -303,6 +303,7 @@ export async function POST(req: NextRequest) {
           headers: {
             'Content-Type': 'application/x-ndjson; charset=utf-8',
             'Cache-Control': 'no-cache, no-transform',
+            'X-Accel-Buffering': 'no',
           },
         });
       }
@@ -447,120 +448,127 @@ export async function POST(req: NextRequest) {
         });
       };
 
-      let response = await callAnthropic(targetModel, stream, true);
-      const attemptedModels = [targetModel];
-
-      // If a model rejects thinking/output_config tuning params, retry cleanly without them
-      if (!response.ok && response.status === 400) {
-        const { json: errPeek } = await safeParseResponse(response.clone());
-        const msg = ((errPeek?.error as { message?: string } | undefined)?.message || '').toLowerCase();
-        if (msg.includes('thinking') || msg.includes('output_config') || msg.includes('between_tools')) {
-          response = await callAnthropic(targetModel, stream, false);
-        }
-      }
-
-      // If Anthropic returns model not found, automatically try official 5.x fallbacks
-      if (!response.ok) {
-        const { json: errorPeek } = await safeParseResponse(response.clone());
-        const errObj = (errorPeek?.error as { type?: string; message?: string } | undefined) || {};
-        const isModelError =
-          errObj.type === 'not_found_error' ||
-          (typeof errObj.message === 'string' && errObj.message.includes('model:')) ||
-          response.status === 404;
-
-        if (isModelError) {
-          const fallbackCandidates = [
-            'claude-haiku-5-5',
-            'claude-sonnet-5-5',
-            'claude-opus-5-5',
-            'claude-fable-5-2',
-          ];
-          for (const fallback of fallbackCandidates) {
-            if (!attemptedModels.includes(fallback)) {
-              console.warn(
-                `Anthropic model "${targetModel}" returned ${errObj.type || response.status}, retrying with fallback "${fallback}"...`
-              );
-              attemptedModels.push(fallback);
-              const retryRes = await callAnthropic(fallback, stream, true);
-              if (retryRes.ok) {
-                response = retryRes;
-                targetModel = fallback;
-                break;
-              }
-            }
-          }
-        }
-      }
-
-      if (!response.ok) {
-        const { json: errorData, rawText } = await safeParseResponse(response);
-        const errObj = (errorData?.error as { type?: string; message?: string } | undefined) || {};
-        const rawMessage =
-          errObj.message ||
-          `Errore Claude HTTP ${response.status} (${response.statusText || 'Gateway/Network Error'})`;
-
-        let hint =
-          'Controlla che la chiave API sia corretta e che il tuo account Anthropic abbia crediti.';
-        if (!errorData && rawText.trim().startsWith('<')) {
-          hint = `Il gateway di Anthropic o un proxy intermedio ha restituito una pagina HTML invece di JSON (HTTP ${response.status}). Riprova tra qualche secondo.`;
-        } else if (rawMessage.includes('model:') || errObj.type === 'not_found_error') {
-          hint = `Anthropic ha rifiutato l'identificativo '${targetModel}'. Apri "Configura AI" -> "Aggiorna modelli" per selezionare un modello abilitato sul tuo account.`;
-        } else if (errObj.type === 'authentication_error') {
-          hint =
-            'La chiave API Anthropic fornita non è valida o è scaduta. Controlla la Claude Console (https://platform.claude.com/dashboard).';
-        } else if (
-          rawMessage.includes('credit') ||
-          rawMessage.includes('balance') ||
-          rawMessage.includes('quota')
-        ) {
-          hint =
-            'Il saldo crediti del tuo account Anthropic è esaurito. Effettua una ricarica nella console Anthropic.';
-        }
-
-        return NextResponse.json(
-          {
-            error: `Errore Anthropic Claude: ${rawMessage}`,
-            debug: {
-              provider: 'anthropic',
-              endpoint: 'https://api.anthropic.com/v1/messages',
-              httpStatus: response.status,
-              statusText: response.statusText,
-              modelRequested: model,
-              apiModelAttempted: targetModel,
-              allAttemptedModels: attemptedModels,
-              rawError: errorData || rawText.slice(0, 600),
-              hint,
-            },
-          },
-          { status: response.status >= 400 ? response.status : 502 }
-        );
-      }
-
-      // --- STREAMING PATH (NDJSON to browser, prevents 504 gateway timeouts) ---
-      if (stream && response.body) {
+      // --- STREAMING PATH (Returns immediately with X-Accel-Buffering: no + heartbeats to prevent OpenResty/Nginx 504) ---
+      if (stream) {
         const encoder = new TextEncoder();
         const decoder = new TextDecoder();
-        const upstreamBody = response.body;
 
         const ndjsonStream = new ReadableStream({
           async start(controller) {
             const sendLine = (obj: Record<string, unknown>) => {
-              controller.enqueue(encoder.encode(`${JSON.stringify(obj)}\n`));
+              try {
+                controller.enqueue(encoder.encode(`${JSON.stringify(obj)}\n`));
+              } catch {
+                // stream already closed
+              }
             };
 
-            let fullText = '';
-            let finalModel = meta.name || model;
-            let stopReason: string | null = null;
-            let inputTokens = 0;
-            let outputTokens = 0;
-            let cacheCreationTokens = 0;
-            let cacheReadTokens = 0;
-            const blockTypes: string[] = [];
-            let buffer = '';
-            let lastPing = Date.now();
+            // Send immediate first byte + periodic keep-alive pings while waiting for Anthropic
+            sendLine({ type: 'ping' });
+            const heartbeat = setInterval(() => sendLine({ type: 'ping' }), 3000);
 
             try {
-              const reader = upstreamBody.getReader();
+              let response = await callAnthropic(targetModel, true, true);
+              const attemptedModels = [targetModel];
+
+              if (!response.ok && response.status === 400) {
+                const { json: errPeek } = await safeParseResponse(response.clone());
+                const msg = (
+                  (errPeek?.error as { message?: string } | undefined)?.message || ''
+                ).toLowerCase();
+                if (
+                  msg.includes('thinking') ||
+                  msg.includes('output_config') ||
+                  msg.includes('between_tools')
+                ) {
+                  response = await callAnthropic(targetModel, true, false);
+                }
+              }
+
+              if (!response.ok) {
+                const { json: errorPeek } = await safeParseResponse(response.clone());
+                const errObj =
+                  (errorPeek?.error as { type?: string; message?: string } | undefined) || {};
+                const isModelError =
+                  errObj.type === 'not_found_error' ||
+                  (typeof errObj.message === 'string' && errObj.message.includes('model:')) ||
+                  response.status === 404;
+
+                if (isModelError) {
+                  const fallbackCandidates = [
+                    'claude-haiku-5-5',
+                    'claude-sonnet-5-5',
+                    'claude-opus-5-5',
+                    'claude-fable-5-2',
+                  ];
+                  for (const fallback of fallbackCandidates) {
+                    if (!attemptedModels.includes(fallback)) {
+                      attemptedModels.push(fallback);
+                      const retryRes = await callAnthropic(fallback, true, true);
+                      if (retryRes.ok) {
+                        response = retryRes;
+                        targetModel = fallback;
+                        break;
+                      }
+                    }
+                  }
+                }
+              }
+
+              if (!response.ok || !response.body) {
+                const { json: errorData, rawText } = await safeParseResponse(response);
+                const errObj =
+                  (errorData?.error as { type?: string; message?: string } | undefined) || {};
+                const rawMessage =
+                  errObj.message ||
+                  `Errore Claude HTTP ${response.status} (${response.statusText || 'Gateway/Network Error'})`;
+
+                let hint =
+                  'Controlla che la chiave API sia corretta e che il tuo account Anthropic abbia crediti.';
+                if (!errorData && rawText.trim().startsWith('<')) {
+                  hint = `Il gateway di Anthropic ha restituito HTML invece di JSON (HTTP ${response.status}). Riprova tra qualche secondo.`;
+                } else if (rawMessage.includes('model:') || errObj.type === 'not_found_error') {
+                  hint = `Anthropic ha rifiutato l'identificativo '${targetModel}'. Apri "Configura AI" -> "Aggiorna modelli" per selezionare un modello abilitato.`;
+                } else if (errObj.type === 'authentication_error') {
+                  hint =
+                    'La chiave API Anthropic fornita non è valida o è scaduta. Controlla la Claude Console.';
+                } else if (
+                  rawMessage.includes('credit') ||
+                  rawMessage.includes('balance') ||
+                  rawMessage.includes('quota')
+                ) {
+                  hint = 'Il saldo crediti del tuo account Anthropic è esaurito.';
+                }
+
+                sendLine({
+                  type: 'error',
+                  error: `Errore Anthropic Claude: ${rawMessage}`,
+                  debug: {
+                    provider: 'anthropic',
+                    endpoint: 'https://api.anthropic.com/v1/messages',
+                    httpStatus: response.status,
+                    statusText: response.statusText,
+                    modelRequested: model,
+                    apiModelAttempted: targetModel,
+                    allAttemptedModels: attemptedModels,
+                    rawError: errorData || rawText.slice(0, 600),
+                    hint,
+                  },
+                });
+                return;
+              }
+
+              let fullText = '';
+              let finalModel = meta.name || model;
+              let stopReason: string | null = null;
+              let inputTokens = 0;
+              let outputTokens = 0;
+              let cacheCreationTokens = 0;
+              let cacheReadTokens = 0;
+              const blockTypes: string[] = [];
+              let buffer = '';
+
+              const reader = response.body.getReader();
               while (true) {
                 const { done, value } = await reader.read();
                 if (done) break;
@@ -626,9 +634,6 @@ export async function POST(req: NextRequest) {
                       if (evt.delta?.type === 'text_delta' && typeof evt.delta.text === 'string') {
                         fullText += evt.delta.text;
                         sendLine({ type: 'delta', text: evt.delta.text });
-                      } else if (Date.now() - lastPing > 3000) {
-                        lastPing = Date.now();
-                        sendLine({ type: 'ping' });
                       }
                     } else if (evt.type === 'message_delta') {
                       if (evt.delta?.stop_reason) stopReason = evt.delta.stop_reason;
@@ -699,6 +704,7 @@ export async function POST(req: NextRequest) {
                 debug: { provider: 'anthropic', exception: String(err) },
               });
             } finally {
+              clearInterval(heartbeat);
               controller.close();
             }
           },
@@ -708,8 +714,98 @@ export async function POST(req: NextRequest) {
           headers: {
             'Content-Type': 'application/x-ndjson; charset=utf-8',
             'Cache-Control': 'no-cache, no-transform',
+            'X-Accel-Buffering': 'no',
           },
         });
+      }
+
+      let response = await callAnthropic(targetModel, false, true);
+      const attemptedModels = [targetModel];
+
+      // If a model rejects thinking/output_config tuning params, retry cleanly without them
+      if (!response.ok && response.status === 400) {
+        const { json: errPeek } = await safeParseResponse(response.clone());
+        const msg = ((errPeek?.error as { message?: string } | undefined)?.message || '').toLowerCase();
+        if (msg.includes('thinking') || msg.includes('output_config') || msg.includes('between_tools')) {
+          response = await callAnthropic(targetModel, false, false);
+        }
+      }
+
+      // If Anthropic returns model not found, automatically try official 5.x fallbacks
+      if (!response.ok) {
+        const { json: errorPeek } = await safeParseResponse(response.clone());
+        const errObj = (errorPeek?.error as { type?: string; message?: string } | undefined) || {};
+        const isModelError =
+          errObj.type === 'not_found_error' ||
+          (typeof errObj.message === 'string' && errObj.message.includes('model:')) ||
+          response.status === 404;
+
+        if (isModelError) {
+          const fallbackCandidates = [
+            'claude-haiku-5-5',
+            'claude-sonnet-5-5',
+            'claude-opus-5-5',
+            'claude-fable-5-2',
+          ];
+          for (const fallback of fallbackCandidates) {
+            if (!attemptedModels.includes(fallback)) {
+              console.warn(
+                `Anthropic model "${targetModel}" returned ${errObj.type || response.status}, retrying with fallback "${fallback}"...`
+              );
+              attemptedModels.push(fallback);
+              const retryRes = await callAnthropic(fallback, false, true);
+              if (retryRes.ok) {
+                response = retryRes;
+                targetModel = fallback;
+                break;
+              }
+            }
+          }
+        }
+      }
+
+      if (!response.ok) {
+        const { json: errorData, rawText } = await safeParseResponse(response);
+        const errObj = (errorData?.error as { type?: string; message?: string } | undefined) || {};
+        const rawMessage =
+          errObj.message ||
+          `Errore Claude HTTP ${response.status} (${response.statusText || 'Gateway/Network Error'})`;
+
+        let hint =
+          'Controlla che la chiave API sia corretta e che il tuo account Anthropic abbia crediti.';
+        if (!errorData && rawText.trim().startsWith('<')) {
+          hint = `Il gateway di Anthropic o un proxy intermedio ha restituito una pagina HTML invece di JSON (HTTP ${response.status}). Riprova tra qualche secondo.`;
+        } else if (rawMessage.includes('model:') || errObj.type === 'not_found_error') {
+          hint = `Anthropic ha rifiutato l'identificativo '${targetModel}'. Apri "Configura AI" -> "Aggiorna modelli" per selezionare un modello abilitato sul tuo account.`;
+        } else if (errObj.type === 'authentication_error') {
+          hint =
+            'La chiave API Anthropic fornita non è valida o è scaduta. Controlla la Claude Console (https://platform.claude.com/dashboard).';
+        } else if (
+          rawMessage.includes('credit') ||
+          rawMessage.includes('balance') ||
+          rawMessage.includes('quota')
+        ) {
+          hint =
+            'Il saldo crediti del tuo account Anthropic è esaurito. Effettua una ricarica nella console Anthropic.';
+        }
+
+        return NextResponse.json(
+          {
+            error: `Errore Anthropic Claude: ${rawMessage}`,
+            debug: {
+              provider: 'anthropic',
+              endpoint: 'https://api.anthropic.com/v1/messages',
+              httpStatus: response.status,
+              statusText: response.statusText,
+              modelRequested: model,
+              apiModelAttempted: targetModel,
+              allAttemptedModels: attemptedModels,
+              rawError: errorData || rawText.slice(0, 600),
+              hint,
+            },
+          },
+          { status: response.status >= 400 ? response.status : 502 }
+        );
       }
 
       // --- NON-STREAMING FALLBACK PATH ---
